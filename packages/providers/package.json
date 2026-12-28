@@ -1,0 +1,13 @@
+{
+  "name": "@gatekeeper/providers",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Upstream LLM provider clients (OpenAI-compatible for now)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  }
+}

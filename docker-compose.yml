@@ -1,0 +1,94 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: gatekeeper
+      POSTGRES_PASSWORD: gatekeeper
+      POSTGRES_DB: gatekeeper
+    ports:
+      - '127.0.0.1:${GK_POSTGRES_PORT:-15432}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -p 5432 -U gatekeeper -d gatekeeper']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+    command: ['redis-server', '--appendonly', 'no']
+    ports:
+      - '127.0.0.1:${GK_REDIS_PORT:-16379}:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  mock-provider:
+    build:
+      context: .
+      target: mock-provider
+    environment:
+      MOCK_HOST: 0.0.0.0
+      MOCK_PORT: '4010'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4010/v1/models').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Compose reads .env for interpolation: a GROQ_API_KEY there enables Groq models (opt-in).
+  gateway:
+    build:
+      context: .
+      target: gateway
+    environment:
+      HOST: 0.0.0.0
+      PORT: '8080'
+      DATABASE_URL: postgres://gatekeeper:gatekeeper@postgres:5432/gatekeeper
+      MOCK_BASE_URL: http://mock-provider:4010/v1
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+    ports:
+      - '127.0.0.1:${GK_GATEWAY_PORT:-8080}:8080'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mock-provider:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8080/readyz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  # One-shot: prints a NEW local-dev key on every `up` (read it with `docker compose logs seed`).
+  seed:
+    build:
+      context: .
+      target: gateway
+    command: ['node', 'src/cli/seed.ts']
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://gatekeeper:gatekeeper@postgres:5432/gatekeeper
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: 'no'
+
+volumes:
+  pgdata:

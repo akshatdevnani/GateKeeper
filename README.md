@@ -1,0 +1,80 @@
+# Gatekeeper
+
+**A drop-in, OpenAI-compatible LLM gateway that keeps AI spend bounded, attributable and resilient. Apps change only their `baseURL`.**
+
+<!-- Replace OWNER/REPO with the real GitHub path once the repo exists. -->
+[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+Live demo: _not deployed yet (URL goes here after Ship #1)_
+
+> Status: **design approved, implementation not started.** This README will gain badges, a playground GIF, measured results and a quick-start as each milestone ships.
+
+## What it does
+- Authenticates virtual API keys (`gk_…`) and maps them to tenants.
+- Enforces per-key rate limits and per-tenant monthly $ budgets, correctly across replicas.
+- Masks PII and secrets before prompts reach a provider, and scores prompt-injection attempts.
+- Caches answers (exact and semantic) per tenant.
+- Routes each request to the cheapest capable model and falls over when a provider fails.
+- Records tokens, cost, TTFT, latency and gateway overhead for every call, shown on a dashboard.
+
+## Documentation
+| Doc | Purpose |
+|---|---|
+| [Requirements](docs/REQUIREMENTS.md) | Problem, users, functional and non-functional requirements |
+| [Architecture](docs/ARCHITECTURE.md) | Components, request pipeline, failure handling |
+| [Database design](docs/DATABASE_DESIGN.md) | Postgres schema, indexes, Redis keyspace |
+| [API](docs/API_DOCUMENTATION.md) | Endpoints, headers, error codes |
+| [Design decisions](docs/DESIGN_DECISIONS.md) | ADRs |
+| [Trade-offs](docs/TRADEOFFS.md) | What each decision costs |
+| [Testing](docs/TESTING.md) | Strategy and results |
+| [Limitations](docs/LIMITATIONS.md) | What isn't done and why |
+| [Implementation log](docs/IMPLEMENTATION_LOG.md) | Build history |
+| [Interview prep](docs/INTERVIEW_PREP.md) | Questions and answers |
+
+## Results
+_No measurements yet._ Planned headline metrics: gateway overhead p50/p95, semantic-cache hit **and** wrong-hit rate, $ saved, availability gained by fallback, sustained RPS across 3 replicas.
+
+## Quick start
+No API keys and no `.env` needed. Requires Docker, **Docker Engine 28+ recommended**: older engines can leave ports published on `127.0.0.1` reachable from other hosts on the same layer-2 network, and this stack publishes Postgres, Redis and the gateway that way.
+
+```powershell
+docker compose up --build     # postgres, redis, mock-provider, gateway, then a one-shot seed
+docker compose logs seed      # prints your API key (gk_...), shown once
+```
+
+The gateway listens on `http://127.0.0.1:8080` and serves the `mock/*` models from the bundled mock-provider. Every `docker compose up` runs `seed` again and prints a **new** key for the `local-dev` tenant; old keys keep working.
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $GK_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"mock/mock-small","messages":[{"role":"user","content":"hello"}]}'
+```
+
+```ts
+import OpenAI from 'openai';
+const client = new OpenAI({ baseURL: 'http://127.0.0.1:8080/v1', apiKey: process.env.GK_KEY });
+const res = await client.chat.completions.create({
+  model: 'mock/mock-small',
+  messages: [{ role: 'user', content: 'hello' }],
+});
+```
+
+Notes:
+- Compose reads `.env` in this folder for variable interpolation. A `GROQ_API_KEY` (or `ADMIN_TOKEN`) there is passed to the gateway, so Groq models appear: opt-in. Empty or unset means mock only.
+- Host ports are overridable: `GK_GATEWAY_PORT` (8080), `GK_POSTGRES_PORT` (15432), `GK_REDIS_PORT` (16379).
+- Only the databases (for `pnpm dev` / `pnpm test`): `docker compose up -d postgres redis`.
+- Stop with `docker compose down` (data kept in the `pgdata` volume; `down -v` wipes it).
+- Smoke test of this flow (also run in CI): `bash scripts/compose-smoke.sh`.
+
+## Deploy your own (Render + Neon)
+Production runs one gateway on Render's free tier with Neon Postgres, both in US East ([ADR-028](docs/DESIGN_DECISIONS.md)). Providers: Groq only.
+
+1. **Neon:** create a project in AWS `us-east-1`. Copy the **direct** connection string (the host has no `-pooler`; the pooler breaks advisory locks and startup parameters). Make it end in `?sslmode=verify-full` (drop `channel_binding=require`; `pg` ignores it).
+2. **Render:** New → Blueprint → select this repo, which creates a **fresh** `gatekeeper-gateway` (free, virginia, Docker, health check `/healthz`, deploys only after CI checks pass). Enter the two prompted secrets: `DATABASE_URL` (the Neon string) and `GROQ_API_KEY`. Migrations run at boot. If a `gatekeeper-gateway` service already exists, first delete `ADMIN_TOKEN`, `MOCK_BASE_URL` and `OLLAMA_BASE_URL` from it: a Blueprint sync keeps env vars it doesn't mention.
+3. **Tenants and keys:** the admin API is off in production (`ADMIN_TOKEN` is not set), so use the CLI locally against Neon. Wait for the first successful deploy (it applies the migrations), or run `pnpm db:migrate` yourself with the variable below set.
+   ```powershell
+   $env:DATABASE_URL = '<neon direct url>'
+   pnpm admin tenant:create --name prod --plan free --budget-usd 5   # prints the tenant UUID
+   pnpm admin key:create --tenant <uuid> --rpm 60 --burst 10 --name first   # prints the gk_ key once
+   Remove-Item Env:DATABASE_URL
+   ```
+   Pick the plan, budget, rpm and burst to suit. Then verify: `curl https://<app>.onrender.com/v1/models -H "Authorization: Bearer gk_..."`.4. **Check:** `curl https://<your-service>.onrender.com/healthz`. After 15 minutes idle the free instance sleeps and the first request takes about a minute.

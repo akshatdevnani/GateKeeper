@@ -1,0 +1,219 @@
+# Implementation log
+
+One entry per completed task, newest first.
+
+**Template**
+```
+## YYYY-MM-DD — Title
+- What: …
+- Why: …
+- Files: …
+- Tests: command → actual result
+- Notes / follow-ups: …
+```
+
+---
+
+## 2026-12-01 — Step 9: deployment config for Ship #1 (Render + Neon)
+- What: `gateway` is now the last Dockerfile stage (Render builds the final stage) and sets `HOST=0.0.0.0`; `render.yaml` Blueprint (free web service, virginia, Docker, `/healthz`, `autoDeployTrigger: checksPass`, secrets via `sync: false`, no `ADMIN_TOKEN`); README "Deploy your own" section, CI badge and live-URL placeholders; ADR-028 (supersedes ADR-017's region); LIMITATIONS, ARCHITECTURE §6a, `.env.example` and AGENTS.md updated.
+- Why: reproducible, reviewable deploy; correct bind address; TLS to Neon verified.
+- pg TLS findings: `pg` 8.23.1 / `pg-connection-string` 2.14.1 treat `sslmode=require` as `verify-full` (`ssl: {}`, so Node verifies against system CAs) but emit a deprecation warning; `sslmode=verify-full` gives the same config without the warning. `channel_binding=require` is parsed and ignored (needs `enableChannelBinding`). No code change.
+- Files: `Dockerfile`, `render.yaml`, `README.md`, `AGENTS.md`, `.env.example`, `docs/{DESIGN_DECISIONS,LIMITATIONS,ARCHITECTURE,TESTING,IMPLEMENTATION_LOG}.md`.
+- Tests: format, lint, typecheck, `pnpm test` (24 files, 314 tests) pass; T-065 to T-067 pass.
+- Notes / follow-ups: Ship #1 is not ticked until the real deploy. The repo has no remote yet (CI badge placeholder `OWNER/REPO`). `render.yaml` was not validated by the Render CLI (not installed); fields were checked against the Blueprint spec. Upstash URL joins the Blueprint in Week 2.
+
+## 2026-11-30 — Step 8: zero-key `docker compose up`
+- What:
+  - **Images:** one root `Dockerfile` with `gateway` and `mock-provider` targets on `node:26.13.1-slim` (a single `ARG NODE_IMAGE`). There is no compile step, because Node runs the `.ts` sources directly. Dependencies come from `pnpm install --frozen-lockfile --prod --filter <app>...` (not `pnpm deploy`, because Node won't strip types under `node_modules`). Both images run as the non-root `node` user with an exec-form `CMD`.
+  - **`.dockerignore`:** excludes `.env` files at any depth, as well as tests and test-support code.
+  - **Compose:** `docker compose up` starts Postgres, Redis, the mock-provider (internal only) and the gateway (`127.0.0.1:8080`, migrates on boot). Then a one-shot `seed` service prints a new random key (`docker compose logs seed`). `GROQ_API_KEY` and `ADMIN_TOKEN` are optional pass-throughs. Host ports can be overridden with `GK_*_PORT`.
+  - **Postgres healthcheck:** now uses TCP.
+  - **CI:** a `docker` job runs `scripts/compose-smoke.sh`, which waits for every service to be healthy and for seed to exit 0. It probes the actual published loopback address, masks the key only on GitHub Actions, and redacts `gk_…` from any log dump.
+- Why: Plan item "`docker compose up`… with zero API keys"; ADR-027.
+- Decisions approved by the owner: a seed service prints a random key (not a fixed demo key); plain `up` starts everything; Groq is optional; CI builds and runs a smoke test.
+- Review (GPT-6.2-sol): 7 findings; 5 fixed as proposed, 2 fixed partially.
+  - Fixed:
+    1. The Unix-socket `pg_isready` could pass on the init server.
+    2. Nested `.env` files could reach the images.
+    3. The smoke script printed the key outside CI and in failure dumps.
+    4. The script could probe the wrong port.
+    5. The smoke run skipped Redis and used `--no-deps`.
+  - Fixed partially:
+    - Docker Engine older than 28 can expose localhost-published ports to the LAN: documented "Engine 28+ recommended" rather than moving DB ports into an override, because the dev loop needs them.
+    - Image pinning: pinned an exact Node tag rather than a digest; digest pinning is deferred until Renovate or Dependabot.
+- Notes:
+  - Compose reads the repo's `.env` for interpolation, so a developer's own `GROQ_API_KEY` there enables Groq models (opt-in, documented).
+  - Each `up` adds a new key to the `local-dev` tenant.
+  - The `seed` service builds its own copy of the gateway image tag (same cached layers).
+
+---
+
+## 2026-11-30 — Step 7: OpenAI SDK compatibility suite
+- What: a new workspace package, `tests/compat`, with `openai` pinned at 7.65.0. It runs black-box: it starts the real mock-provider and gateway as child processes on port 0, reads the bound port from their startup log, waits for `/readyz`, and creates a fresh tenant and key for each run against `TEST_DATABASE_URL` (or the local docker DB; never `DATABASE_URL`). It covers:
+  - `models.list`;
+  - non-stream create, with the `x-request-id` header and the echo of a caller-supplied id;
+  - a stream with `include_usage`;
+  - the `stream()` helper and `finalChatCompletion()`;
+  - abort through both the raw iterator and the helper, each producing a `client_closed_request` row;
+  - typed errors: 401 `AuthenticationError`, unknown model, and 413;
+  - a wire-level check that the response is `text/event-stream` ending with exactly one `data: [DONE]`;
+  - exactly one usage row per request, scoped to the tenant and key.
+- Commands: `pnpm test:compat` (also in CI) and an opt-in `pnpm test:compat:live` (Groq free tier, 2 requests).
+- Why: Plan item "the official `openai` SDK works by changing only `baseURL`"; ADR-026.
+- Decisions approved by the owner: black-box child processes, a separate command, and an opt-in live Groq test.
+- Review (GPT-6.2-sol): 6 findings, all fixed.
+  1. Backslash entry paths would break on Linux CI (high).
+  2. The live run could migrate and write to the `.env` `DATABASE_URL` (high).
+  3. Teardown ordering could leak fixtures or child processes.
+  4. A port race in readiness.
+  5. A stream missing `[DONE]` still passed.
+  6. Usage checks could pass when a request was billed twice.
+- Gateway changes: `PORT` now accepts 0 (ephemeral port), and the mock logs its actual bound port. No compatibility bugs were found in the gateway.
+- Notes:
+  - With the SDK's raw `for await` stream, an abort ends iteration silently; only the `stream()` helper throws `APIUserAbortError`.
+  - On Windows, `child.kill()` is a hard kill, so the suite does not exercise graceful shutdown.
+
+---
+
+## 2026-11-30 — Step 6: usage rows with tokens, cost, TTFT, latency and overhead
+- What:
+  - **Prices:** migration `0002` seeds `model_prices` (Groq list prices checked 2026-11-30, mock prices, and Ollama at 0). Add prices with `pnpm admin price:set`. The gateway refuses to boot if a configured model has no price. The price book refreshes every 5 min and uses the latest row with `effective_from <= ts`.
+  - **Cost:** integer micro-dollars, computed with BigInt and rounded up (`ceil`). It stays a `bigint` all the way to the insert and is clamped at 2^63−1 with a warning. The list price is recorded even on free tiers.
+  - **Usage writer (ADR-014):** a bounded queue of 10,000 rows, flushed every 100 rows or 1 s. It backs off from 1 s up to 30 s and drops the oldest rows when full. Inserts use `ON CONFLICT DO NOTHING`.
+  - **Recording:** exactly one row per authenticated chat request:
+    - The row's `ts`, `row_uid` and start timer are fixed in a route-level `onRequest` hook. The handler and the route error handler share a once-only recorder, so body-parser errors (400, 413, 415) are recorded too.
+    - When a stream is aborted or fails after committing, tokens are estimated (chars/4) only if output was actually seen, and the row has `usage_estimated=true`.
+    - At shutdown, the gateway waits for in-flight chat requests before the writer flushes and closes, bounded by half the shutdown deadline.
+  - **Migration `0003`:** adds the server-owned `row_uid`, so the unique key is now `(row_uid, ts)`, plus a non-unique `request_id` index. It also adds a CHECK for millisecond precision on `model_prices.effective_from`.
+- Why: Plan item "Usage rows with tokens, cost, TTFT, latency and overhead"; ADR-025 (and a note on ADR-010).
+- Decisions approved by the owner:
+  - seed prices by migration and the CLI;
+  - refuse to boot when a price is missing;
+  - record the list price;
+  - estimate tokens with chars/4 on abort.
+- Review (GPT-6.2-sol): 6 findings, all fixed.
+  1. Requests reusing a caller's `x-request-id` were silently deduplicated (high).
+  2. Shutdown could close the writer before a stream recorded its row (high).
+  3. Body-parser errors produced no row, and `ts` excluded auth and upload time.
+  4. A stream failing after only a role chunk got an estimated cost.
+  5. Costs above `Number.MAX_SAFE_INTEGER` were recorded as 0.
+  6. Sub-millisecond `effective_from` precision was lost.
+- Tests: 313 pass; the live run is in `TESTING.md`.
+- Notes:
+  - A client that disconnects during the upload is recorded as 499 `client_closed_request` after a 5 s grace period; during shutdown this row can be missed (`LIMITATIONS.md`).
+  - The `cost_micros` field in the "chat completed" log line is now a string.
+
+---
+
+## 2026-11-29 — Step 5: tenants, API keys, auth, migrations, admin API and CLI
+- What:
+  - **Migrations:** a hand-written runner (`apps/gateway/src/db/migrate.ts`). It takes an advisory lock, records each file's SHA-256 checksum (after CRLF→LF), and runs each file in its own transaction. It runs from `pnpm db:migrate` and at gateway boot. With `MIGRATE_ON_BOOT=false`, the gateway refuses to start if migrations are pending.
+  - **Schema:** `0001_init.sql` creates `tenants`, `api_keys`, `model_prices` and `usage`. `usage` is partitioned by month with a default partition. `gk_ensure_usage_partitions(n)` runs at boot and daily under a try-lock, and moves rows stuck in the default partition.
+  - **Keys and auth:** keys are `gk_` + 32 random bytes; only the SHA-256 hash and an 8-character prefix are stored. Auth runs on every `/v1/*` route through an encapsulated Fastify scope. Caches: a positive LRU (30 s) and a separate negative cache (5 s, 1,000 entries), with concurrent misses coalesced and eviction on revoke. Every failure gets 401 `invalid_api_key` with `www-authenticate`. A DB error on a cache miss gives 503.
+  - **`last_used_at`:** batched every 60 s and flushed on shutdown.
+  - **Readiness:** `/readyz` checks Postgres.
+  - **Admin API:** `/admin/*` behind `ADMIN_TOKEN` (constant-time compare; 404 when unset). Covers tenant create, list, get and patch, and key create (shown once, `no-store`), list and revoke.
+  - **CLI:** `pnpm admin …` and `pnpm db:seed` connect to Postgres directly.
+  - **CI:** a Postgres service.
+- Why: Plan item "tenants and hashed API keys, admin endpoint/CLI, `401`"; ADR-024.
+- Decisions approved by the owner: auth is always on with no bypass; the CLI talks to the DB; migrations run on boot and by command.
+- Review (GPT-6.2-sol): 8 findings, 7 fixed.
+  - Fixed:
+    1. An auth bypass through router normalisation (high).
+    2. Revoke missed by an uppercase UUID or an in-flight lookup.
+    3. Rows in the default partition blocking partition creation.
+    4. Inconsistent boot partition lock.
+    5. A lost `last_used_at` batch at shutdown.
+    6. Parallel test runs deleting each other's fixtures.
+    7. A CLI out-of-range int returning exit 1.
+  - Declined: making the missing-key message identical to the invalid-key one. The status, code and challenge are already identical, and the wording reveals nothing.
+- Tests: 247 pass; the live run is in `TESTING.md`.
+- Notes: `0001_init.sql` was edited after it had been applied locally during development, so the local DB was reset. From now on, applied migrations are never edited.
+
+---
+
+## 2026-11-29 — Step 4 follow-up: live Groq verification
+- What:
+  - Groq's default models are now `openai/gpt-oss-20b` and `openai/gpt-oss-120b`. The Llama models were retired for free and dev tiers on 2026-08-16 and returned 404.
+  - TTFT now counts the first `reasoning` or `reasoning_content` delta. Before this, gpt-oss streams recorded TTFT at the first answer token, after the reasoning.
+- Why: verify the passthrough against a real provider before Ship #1.
+- Files: `apps/gateway/src/config.ts`, `catalogue.ts`, `catalogue.test.ts`, `routes/chat.ts`, `chat.test.ts`, `apps/gateway/README.md`, `.env.example`, `docs/API_DOCUMENTATION.md`.
+- Tests: 168 pass, lint and typecheck clean. The live Groq run passed (see `TESTING.md` T-018).
+- Notes: provider model retirements need a `GROQ_MODELS` update. Ollama is still not live-tested.
+
+---
+
+## 2026-11-29 — Step 4: chat passthrough
+- What:
+  - `packages/sse-proxy`: an incremental WHATWG SSE parser with raw-byte events, control blocks and a bounded, linear scan; a backpressure-aware writer.
+  - `packages/providers`: an OpenAI-compatible fetch client with headers, idle and total timeouts, abort, and typed, structured-only upstream errors.
+  - Gateway:
+    - a provider catalogue with prefixed model ids (mock/groq/ollama, each enabled by env);
+    - `GET /v1/models`;
+    - `POST /v1/chat/completions`, normal and streaming;
+    - pre-first-byte error mapping and post-first-byte error events;
+    - client abort → upstream abort;
+    - `include_usage` injection and filtering;
+    - per-request metrics log (tokens, TTFT, latency, upstream, downstream wait, overhead) via `recordUsage`;
+    - `.env` loading through `node --env-file-if-exists`.
+- Why: This is the core path every later feature (auth, limits, cache, fallback, PII) plugs into.
+- Files: `packages/sse-proxy/*`, `packages/providers/*`, `apps/gateway/src/{catalogue,usage,sanitize,timing}.ts`, `src/routes/{chat,models}.ts` and tests; `config.ts`, `app.ts`, `errors.ts`, `package.json`, `README.md`; `.env.example`.
+- Tests: 167 pass (3 runs). Live against the mock — see TESTING.md.
+- Decisions: ADR-023. User choices: prefixed model ids; provider 429 → 503 with `Retry-After`; mock-only live testing for now.
+- Review (gpt-6.2-sol) found 9 issues, all fixed:
+  - provider error text (which could echo keys or prompts) reached clients and logs; now structured-only and redacted;
+  - the parser could exceed its event limit and rescanned partial lines quadratically;
+  - no parser flush at EOF lost a CR-terminated `[DONE]`;
+  - dropping the first usage-only event committed HTTP 200 early;
+  - a stalled error body turned a 429 into a 504;
+  - escaped JSON keys bypassed usage and error detection;
+  - heartbeats were stripped;
+  - client backpressure was counted as provider time;
+  - rejected requests had no metrics.
+- Notes / follow-ups:
+  - Groq and Ollama not live-tested (the Plan item stays unticked until they are).
+  - Partial usage on abort is null (Step 6).
+  - Live check showed the gateway correctly does not pass client `x-mock-*` headers upstream.
+
+## 2026-11-29 — Step 3: gateway skeleton
+- What: `apps/gateway` on Fastify 5.12.8: zod config validated at boot (exit 1 listing every bad variable), `buildApp()` (no listen, testable via `inject`), OpenAI-shaped errors for every path, validated/echoed `x-request-id`, pino JSON logs with auth headers redacted (pino-pretty in dev on a TTY), `/healthz` (liveness) and `/readyz` (parallel checks with timeouts; 503 when draining), graceful shutdown on SIGTERM/SIGINT.
+- Why: Everything after this (chat routes, auth, limits) plugs into this app. Errors must parse with the OpenAI SDK, and deploys must not cut requests in flight.
+- Files: `apps/gateway/{package.json,README.md}`, `src/{config,errors,app,main}.ts`, `src/routes/health.ts`, `src/{config,app}.test.ts`; removed placeholder `src/index{,.test}.ts`; `.env.example` (`# gateway`); `AGENTS.md` Commands.
+- Tests: 86 pass; live checks incl. real Ctrl-C shutdown → exit 0 — see TESTING.md.
+- Decisions: ADR-022 (error contract, request ids, shutdown).
+- Review (gpt-6.2-sol) found 8 issues, all fixed:
+  - a readiness check that threw synchronously could crash the process (an unhandled rejection);
+  - 5xx `ApiError` messages leaked;
+  - Fastify framework errors and the closing 503 bypassed the OpenAI shape and request id;
+  - any `SyntaxError` became a 400;
+  - 503 collapsed to 500 and `Retry-After` was dropped;
+  - a probe in flight could report ready after draining began;
+  - timeouts above 2^31−1 became 1 ms;
+  - the unref'd shutdown timer let the process exit 0 before `close()` finished.
+
+  I also stopped internal `FST_ERR_*` codes from leaking (`invalid_url` / `invalid_request`).
+- Notes / follow-ups: `/readyz` has no checks yet (Postgres joins in Step 5, Redis in Week 2). `main.ts` has no automated test; it was verified manually.
+
+## 2026-11-29 — Step 2: mock-provider
+- What: `apps/mock-provider`, a deterministic OpenAI-compatible fake on raw `node:http`. `POST /v1/chat/completions` (stream and non-stream, `include_usage`), `GET /v1/models`, `/_mock/stats` (+ reset). Fault knobs via env (`MOCK_*`) and per-request headers (`x-mock-latency-ms`, `-chunk-delay-ms`, `-chunks`, `-status`, `-retry-after`, `-hang`, `-fail-after-chunks`, `-omit-usage`).
+- Why: All gateway work (streaming, abort, retries, breaker, fallback, overhead benchmarks) must be testable at $0 and reproducibly, with failures injected on demand.
+- Files: `apps/mock-provider/{package.json,tsconfig.json,README.md}`, `src/{server,main,behaviour,completion,sse}.ts` + 3 test files; `.env.example` (`# mock-provider` section).
+- Tests: 57 pass; live abort/fault/413 checks — see TESTING.md.
+- Decisions: raw `node:http` instead of Fastify so socket timing, backpressure and deliberate connection kills stay explicit (ADR-021).
+- Review (gpt-6.2-sol) found 8 issues, all fixed: unbounded `x-mock-chunks` could exhaust memory (now ≤ 10 000, frames generated lazily); fault streams could send `finish_reason`/usage before dying (now never); flush could hang on a pipelined close; 413 could be counted as `completed`; stats reset raced in-flight requests (generation counter); assistant tool-call messages without `content` were rejected; delays > 2^31−1 became 1 ms timers; malformed UTF-8 was accepted.
+- Notes / follow-ups: deferred `tool_calls` responses, `/v1/embeddings`, random error-rate mode — add when the gateway needs them.
+
+## 2026-11-29 — Step 1: monorepo scaffold
+- What: Node 26.13.1 LTS + pnpm 12.23.0 installed. pnpm workspace (`apps/*`, `packages/*`), strict `tsconfig.base.json`, ESLint (type-aware) + Prettier + Vitest, placeholder `apps/gateway` with one smoke test, `docker-compose.yml` (pgvector/pgvector:pg18, redis:8-alpine), `.env.example`, GitHub Actions CI (format, lint, typecheck, test).
+- Why: Every later step needs a runnable, checked workspace and local databases.
+- Files: `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.nvmrc`, `tsconfig.base.json`, `tsconfig.json`, `eslint.config.js`, `.prettierrc.json`, `.prettierignore`, `.editorconfig`, `.gitattributes`, `vitest.config.ts`, `docker-compose.yml`, `.env.example`, `.github/workflows/ci.yml`, `apps/gateway/*`; docs updated.
+- Tests: see TESTING.md results for 2026-11-29 (all pass).
+- Decisions: ADR-020 (native type stripping). TypeScript pinned to 6.0.3 because typescript-eslint 8.74 supports < 6.1. Host ports 15432/16379 because Windows reserves 56035–56634, which broke the first choice (56379). Markdown excluded from Prettier to keep hand-formatted tables intact.
+- Notes / follow-ups: CI hasn't run on GitHub yet (no repo/remote); the Plan checkbox stays unticked until the first green CI run. Code review (gpt-6.2-sol) found the DB ports bound to `0.0.0.0` with unauthenticated Redis; fixed by binding to `127.0.0.1`.
+
+## 2026-11-29 — Architecture and documentation structure
+- What: Agreed the architecture (requirements, components, schema, API, technology choices, failure modes, testing strategy) and recorded 19 ADRs. Created the documentation structure, `CLAUDE.md` (engineering guidelines), `README.md`, `.gitignore`, a root `package.json`, and `tests/` for system-wide tests.
+- Why: Approve the design before writing code; keep decisions and rejected alternatives traceable.
+- Files: `README.md`, `CLAUDE.md`, `AGENTS.md` (synced to decisions), `.gitignore`, `package.json`, `tests/README.md`, `docs/*.md`.
+- Tests: none (documentation only).
+- Notes / follow-ups: local Node is v18.12.1 (end-of-life) and pnpm isn't installed; both are needed before scaffolding.

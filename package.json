@@ -1,0 +1,32 @@
+{
+  "name": "gatekeeper",
+  "private": true,
+  "description": "OpenAI-compatible LLM gateway and AI cost-control plane",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc --noEmit -p . && pnpm -r --parallel typecheck",
+    "db:migrate": "node --env-file-if-exists=.env apps/gateway/src/cli/migrate.ts",
+    "db:seed": "node --env-file-if-exists=.env apps/gateway/src/cli/seed.ts",
+    "admin": "node --env-file-if-exists=.env apps/gateway/src/cli/admin.ts",
+    "test": "vitest run",
+    "test:compat": "vitest run --root tests/compat --config vitest.config.ts",
+    "test:compat:live": "node --env-file-if-exists=.env --env-file=tests/compat/gk-live.env node_modules/vitest/vitest.mjs run --root tests/compat --config vitest.live.config.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "prettier": "^3.10.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

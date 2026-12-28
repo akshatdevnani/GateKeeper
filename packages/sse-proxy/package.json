@@ -1,0 +1,13 @@
+{
+  "name": "@gatekeeper/sse-proxy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Incremental SSE parser and backpressure-aware SSE writer for streaming proxies",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  }
+}

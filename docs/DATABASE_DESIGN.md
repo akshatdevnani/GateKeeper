@@ -1,0 +1,108 @@
+# Database design
+
+Postgres (pgvector image locally, Neon in prod) is the **source of truth**. Redis holds live counters and the exact cache; if a Redis counter is missing it's rebuilt from Postgres. Money is always integer **micro-dollars** (`bigint`); timestamps are `timestamptz` in UTC.
+
+> Status: implemented in `db/migrations/0001_init.sql` (tenants, api_keys, model_prices, usage). `semantic_cache` is Week 3. Applied migrations are tracked in `schema_migrations(version, name, checksum, applied_at)` (checksum = SHA-256 of the LF-normalised file). `usage` partitions are named `usage_yYYYYmMM` (UTC month boundaries) and are created idempotently by `gk_ensure_usage_partitions(months_ahead)`, called by the migration, at boot (after migrating or verifying, under the same `pg_try_advisory_lock` as the daily job) and every 24 h, and by the CLIs; rows already in `usage_default` for a missing month are moved into the new partition before it is attached; `usage_default` catches anything else. If a table below differs from the SQL file, the SQL wins.
+
+## Relationships
+```mermaid
+erDiagram
+  tenants ||--o{ api_keys : has
+  tenants ||--o{ usage : incurs
+  api_keys ||--o{ usage : "made by"
+  tenants ||--o{ semantic_cache : owns
+  model_prices ||..o{ usage : "priced by (lookup, cost snapshotted)"
+```
+
+## Tables
+### tenants
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | |
+| name | text NOT NULL | |
+| plan | text NOT NULL | `free` · `pro` · `demo` · `internal` (CHECK) |
+| monthly_budget_micros | bigint NOT NULL | ≥ 0 |
+| prompt_logging | bool NOT NULL DEFAULT false | opt-in, always PII-masked |
+| cache_exact | bool NOT NULL DEFAULT true | ADR-012 |
+| cache_semantic | bool NOT NULL DEFAULT true | ADR-012 |
+| created_at | timestamptz NOT NULL DEFAULT now() | |
+| disabled_at | timestamptz NULL | |
+
+### api_keys
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | |
+| tenant_id | uuid FK → tenants ON DELETE RESTRICT | |
+| key_hash | bytea UNIQUE NOT NULL | SHA-256 of the raw key |
+| prefix | text NOT NULL | first 8 chars, for display |
+| name | text | |
+| rpm, burst | int NOT NULL | token-bucket params |
+| debug_trace | bool NOT NULL DEFAULT false | demo/admin keys only |
+| revoked_at, last_used_at | timestamptz NULL | `last_used_at` updated in batches, not per request |
+| created_at | timestamptz NOT NULL | |
+
+Index: `(tenant_id)`.
+
+### model_prices
+| Column | Type |
+|---|---|
+| provider, model | text |
+| input_micros_per_mtok, output_micros_per_mtok, cached_input_micros_per_mtok | bigint |
+| effective_from | timestamptz |
+
+Migration `0002_seed_model_prices.sql` seeds list prices (Groq gpt-oss-20b/120b, fake `mock-small`/`mock-large`, free `ollama/llama3.2`) dated 2026-01-01; later changes are new dated rows via `pnpm admin price:set` (ADR-025). `model` is the upstream model name (no provider prefix).
+
+PK `(provider, model, effective_from)`; migration 0003 adds `CHECK (effective_from = date_trunc('milliseconds', effective_from))` because the price book and CLI hold JS `Date`s (the CLI rejects more than 3 fractional digits). Price for a request = latest row with `effective_from <= ts`; held in memory and refreshed periodically. Every routable model must have a price, checked at boot.
+
+### usage (range-partitioned by month on `ts`)
+| Column | Type | Notes |
+|---|---|---|
+| id | bigint identity | |
+| ts | timestamptz NOT NULL | fixed by the gateway after auth, before the body is read |
+| tenant_id, key_id | uuid FK | |
+| row_uid | uuid NOT NULL | server-generated per request (migration 0003); the idempotency key with `ts` |
+| request_id | text NOT NULL | correlation id (may be caller-supplied, so not unique) |
+| provider, model, route | text | `route` = alias requested |
+| input_tokens, output_tokens, cached_input_tokens | int | provider-reported when available |
+| usage_estimated | bool | true if the provider sent no usage |
+| cost_micros | bigint NOT NULL | **snapshot**, never recomputed; kept as a bigint end to end (clamped to 2^63-1 with a warning, never 0) |
+| ttft_ms, latency_ms, overhead_ms | int | |
+| status | int | HTTP status sent (see below) |
+| cache | text | `hit` · `semantic` · `miss` · `bypass` |
+| fallback | bool | |
+| attempts | smallint | |
+| client_aborted | bool | |
+| error_code | text | |
+
+- `model` = upstream model name; `route` = the public model id the client asked for (e.g. `groq/openai/gpt-oss-20b`); `provider` is null when the request was rejected before a model resolved (400/404). `status` = HTTP status sent (a stream that fails or is aborted after the 200 was committed keeps 200; `error_code` and `client_aborted` tell the story). `usage_estimated = true` means tokens are `ceil(chars/4)` estimates (abort or failure mid-stream, or no usage chunk); `cache` is null until caching exists. One row per authenticated request; pre-auth 401s are not recorded (ADR-025).
+- PK `(id, ts)`, `UNIQUE (row_uid, ts)`: Postgres requires the partition key in unique constraints. `request_id` can be supplied by the caller, so it is not unique; the gateway generates `row_uid` once per request and inserts with `ON CONFLICT DO NOTHING`, which then only de-duplicates genuine retries of the same row (migration 0003 replaced the original `UNIQUE (request_id, ts)`; see the note in [ADR-010](DESIGN_DECISIONS.md#adr-010-partition-usage-by-month-from-day-one)).
+- Indexes: `(tenant_id, ts)`, `(request_id)` (lookups), BRIN `(ts)`.
+- `estimated` tokens are only produced when generated output was actually observed (a content, reasoning or tool-call delta); a role-only chunk followed by a failure leaves tokens null and cost 0.
+- Partitions: the migration creates the current month + 3 ahead + a `DEFAULT` partition. The gateway runs an idempotent `ensure_partitions()` at boot and daily, guarded by a Postgres advisory lock so only one replica does it. Retention = `DROP` old partitions.
+
+### semantic_cache
+| Column | Type | Notes |
+|---|---|---|
+| id | bigint PK | |
+| tenant_id | uuid FK | |
+| model | text | served model |
+| sys_hash | bytea | hash of the system prompt |
+| embedding_model | text | ADR-011 |
+| masked_prompt | text | |
+| embedding | vector(768) | fixed dimension; changing the model means a new column + re-embedding |
+| response | jsonb | masked response |
+| hits | int DEFAULT 0 | |
+| created_at, expires_at | timestamptz | |
+
+Indexes: HNSW `(embedding vector_cosine_ops)`, btree `(tenant_id, model, sys_hash)`.
+**Pitfall:** HNSW filters after the approximate search, so strict tenant/model filters can return zero rows even when matches exist. Use pgvector ≥ 0.8 iterative scans (verify Neon's version) or a larger `ef_search`; covered by a test.
+
+## Redis keyspace
+`{…}` is a hash tag: keys used by the same Lua script share a slot, so the script stays valid on a cluster.
+
+| Key | Type | TTL | Purpose |
+|---|---|---|---|
+| `gk:{t:<tenant>}:rl:<key_id>` | hash `{tokens, ts}` | ~2 × full refill | token bucket |
+| `gk:{t:<tenant>}:bud:<yyyymm>` | hash `{spent, reserved}` | 40 days | budget |
+| `gk:{t:<tenant>}:c:<sha256>` | string (compressed JSON) | configurable | exact cache |
+| `gk:sf:<sha256>` | string | request deadline | optional singleflight lock |

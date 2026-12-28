@@ -1,0 +1,33 @@
+# Render Blueprint for Ship #1 (ADR-028). Spec: https://render.com/docs/blueprint-spec
+# Postgres is Neon, not Render Postgres, so there is no `databases:` block.
+services:
+  - type: web
+    name: gatekeeper-gateway
+    runtime: docker
+    plan: free
+    # Neon runs in AWS us-east-1; Render's virginia region keeps the DB round trip short.
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # The Dockerfile's last stage is `gateway`, so no target is needed.
+    healthCheckPath: /healthz
+    # Deploy only after the GitHub checks (CI) pass, not on every push.
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Render routes to 0.0.0.0:$PORT; PORT is injected by Render and read by config.ts.
+      - key: HOST
+        value: 0.0.0.0
+      # Neon free-tier compute has a small connection budget.
+      - key: DATABASE_POOL_MAX
+        value: '5'
+      # Neon DIRECT connection string (host without `-pooler`), with sslmode=verify-full.
+      # The pooler is PgBouncer in transaction mode and breaks session advisory locks
+      # (migrations, ensure_partitions) and startup parameters (statement_timeout).
+      - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      # ADMIN_TOKEN is deliberately unset: /admin/* answers 404 in production.
+      # Create tenants and keys locally with `pnpm admin ...` and DATABASE_URL pointing at Neon.
