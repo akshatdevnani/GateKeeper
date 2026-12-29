@@ -1,6 +1,6 @@
 # @gatekeeper/gateway
 
-Fastify server for the Gatekeeper gateway: config, logging, request ids, OpenAI-shaped errors, health/readiness, graceful shutdown, auth, usage rows, and the chat and embeddings routes with routing, retries, breakers, fallback, rate limits and budgets. Guardrails and caching are added on top in later weeks.
+Fastify server for the Gatekeeper gateway: config, logging, request ids, OpenAI-shaped errors, health/readiness, graceful shutdown, auth, usage rows, and the chat and embeddings routes with routing, retries, breakers, fallback, rate limits and budgets, plus Week 3 input/output guardrails and the exact and semantic caches.
 
 ## Run
 
@@ -87,6 +87,34 @@ A provider is enabled only when its required setting is present (empty strings c
 | `GATEWAY_REPLICAS` | `1` | 1–1000. Divides `rpm` and `burst` in local and degraded mode |
 
 `pnpm dev` / `pnpm start` load `../../.env` (the repo root) if it exists (`node --env-file-if-exists`).
+
+### Cache and guardrails (Week 3)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `CACHE_EXACT_TTL_S` | `86400` | Exact-cache entry lifetime |
+| `CACHE_MAX_TEMPERATURE` | `0.2` | Requests above it, or without a `temperature`, are not cached |
+| `CACHE_MAX_ENTRY_BYTES` | `65536` | Larger answers are not cached (min 1024) |
+| `SEMCACHE_EMBEDDING_MODEL` | `gemini/gemini-embedding-001` if configured | Public id of an embedding model. None available = semantic cache off. docker compose defaults it to `mock/mock-embed` |
+| `SEMCACHE_THRESHOLD` | `0.92` | Minimum cosine similarity (ADR-041; measured: 0.95 gives a 4% hit rate, 0.90 a real wrong hit) |
+| `SEMCACHE_LOOKUP_TIMEOUT_MS` | `100` | Deadline for the pgvector lookup (also its `statement_timeout`); on timeout the request goes upstream |
+| `SEMCACHE_EMBED_TIMEOUT_MS` | `1000` | Slower embedding = the lookup is skipped (the answer is still stored, embedded in the background). An eligible miss can add up to this much latency (ADR-041) |
+| `SEMCACHE_TTL_S` | `604800` | Semantic row lifetime; expired rows are purged daily |
+| `PII_MASKING` | `on` | `off` sends prompts to providers unmasked |
+| `INJECTION_THRESHOLD` | `0.8` | Score at or above which the action applies |
+| `INJECTION_ACTION` | `block` | `block` = `400 policy_violation`; `log` = warn and continue |
+
+Pipeline after admission: **input guardrails** (PII masked with reversible placeholders, then injection scored on the raw prompt; a block is `400 invalid_request_error` / `policy_violation`, usage status `rejected`, only the score and rule ids are logged) → **cache** (exact in Redis, then semantic in pgvector) → provider → **output guardrails** (placeholders restored, leak scan logged as counts, `response_format` checked on non-stream responses: a violation is `502 api_error` / `response_format_violation`, tokens billed, not cached) → asynchronous cache store.
+
+Cache behaviour:
+
+- `x-gatekeeper-cache: hit|semantic|miss|bypass` is set on every response that reaches the cache stage, streams included. The request header `x-gatekeeper-cache: no-store` bypasses reads and writes.
+- The exact cache is bypassed when Redis is not configured or the limiter is degraded. Cache errors, embedding timeouts and semantic DB errors are logged and treated as misses; they never fail a request.
+- Eligibility, keys and safety rules (tenant isolation, temperature ≤ 0.2, no tools, single-turn semantic) come from `@gatekeeper/semcache`. The exact key is built from the raw request (with the effective `max_tokens`); with PII present only the exact cache is used and the stored text is the masked one (ADR-012, refined by ADR-034 to ADR-036).
+- Entries are stored only after a complete successful response (stream: `[DONE]`, `finish_reason: stop`, no client abort), in the background, never delaying the response.
+- A hit costs $0: usage row with the entry's tokens, `cost_micros = 0`, `attempts = 0`, `upstream_ms` null and `cache = hit|semantic`; the budget reservation reconciles to 0. Stream hits are replayed as SSE (`toChunks`), with a usage chunk only when the client asked for it.
+- Streams with PII: placeholders split across chunks are restored with a small rolling buffer; without PII the upstream bytes are forwarded unchanged.
+- `POST /v1/embeddings` is not masked on purpose: masking would change the vectors callers store and search with.
 
 ## Auth, migrations and CLI
 

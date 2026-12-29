@@ -34,6 +34,8 @@ export interface StackOptions {
   groqApiKey?: string;
   bodyLimitBytes?: number;
   mockChunkDelayMs?: number;
+  /** Passed to the gateway as REDIS_URL; enables the exact cache. */
+  redisUrl?: string;
 }
 
 export interface Stack {
@@ -202,6 +204,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     if (options.bodyLimitBytes !== undefined) {
       gatewayEnv['BODY_LIMIT_BYTES'] = String(options.bodyLimitBytes);
     }
+    if (options.redisUrl) gatewayEnv['REDIS_URL'] = options.redisUrl;
     if (options.groqApiKey) gatewayEnv['GROQ_API_KEY'] = options.groqApiKey;
 
     if (useMock) {

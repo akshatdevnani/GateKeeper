@@ -14,7 +14,15 @@ What Gatekeeper doesn't do (yet), and why. Kept honest: weak points are listed, 
 | Up to ~1 s of usage rows lost on a hard crash | Async batched writer (ADR-014). |
 | Stream timing can't be sent as response headers | Headers go out with the first byte; timings are in the usage row. |
 | Injection scoring is defence-in-depth, not a guarantee | No detector catches all prompt injection (OWASP LLM01). |
-| Semantic cache can return wrong answers | Similarity ≠ equivalence; wrong-hit rate is measured and published. |
+| Semantic cache can return wrong answers | Similarity ≠ equivalence. At the default 0.92 the paraphrase eval found 0 wrong hits, but on a small 100-item set (at 0.90 it found one: simple vs compound interest); see `docs/TESTING.md` T-095. |
+| PII masking finds cards, Aadhaar, PAN, emails, phones and secrets only: no names or addresses | Pattern detectors only; no NER model (ADR-036). |
+| Luhn-valid IDs and 10-digit numbers may be over-masked | The detectors favour recall; the placeholder is restored in the answer, so the cost is a worse prompt for the model. |
+| Tool-call arguments and images are not scanned; the embeddings route is not masked | Scope: text and text parts of chat messages only. |
+| Injection heuristics miss mild jailbreaks, "sudo mode" phrasing and a fake `System:` line | Rules are weighted regexes (ADR-037). Measured on the corpus: 42/47 detected (89.4%), 1/47 false positive (2.1%). |
+| Output PII leak detection is log-only for clients | Warn log with counts; the response is not altered or blocked (ADR-036). |
+| Live streams are restored as plain text, not JSON-aware | A streamed `response_format` answer is restored per delta; the JSON-safe restore only applies to non-stream responses and to what is stored (ADR-036). |
+| A `response_format` violation is a 502, with no repair or retry | ADR-038. Tokens are still billed. |
+| No singleflight on the exact cache | Concurrent identical misses all go upstream. |
 
 ## Environment
 | Limitation | Why |
@@ -35,9 +43,12 @@ What Gatekeeper doesn't do (yet), and why. Kept honest: weak points are listed, 
 | Explicit-model fallback may substitute a model | On by default so pinned models survive outages; same tier, other provider. Opt out with `x-gatekeeper-fallback: off`; the model served is in `x-gatekeeper-model`. |
 | No cross-model fallback for embeddings | Different vector spaces (ADR-032). |
 | Semantic lookup adds embedding latency | External embedding API (ADR-011); reported separately from the core overhead metric. |
+| The embed call adds latency on eligible misses (up to 1000 ms) | `SEMCACHE_EMBED_TIMEOUT_MS` defaults to 1000 (ADR-041). A timeout skips the lookup; the answer is still stored by a background re-embed (2 s). Embed latency was measured from India (p50 440 ms, p95 859 ms over 10 calls), not from Render. The 0-wrong-hit claim at 0.92 comes from a small 100-item set. |
+| The semantic cache is off in production until `GEMINI_API_KEY` is set | No embedder is configured on Render yet; the exact cache works. |
+| Mock embeddings carry no meaning | Bag-of-words feature hashing: similar words give similar vectors, so compose demos work for rewordings that share words, not for true paraphrases. Eval numbers need the real model. |
 
 ## Not implemented yet
-Features deferred or cut (see the cut line in `AGENTS.md`). Done so far: auth, usage rows, streaming proxy, providers, routing, retries/breaker/fallback, rate limits and budgets, embeddings. Still to come: caches, guardrails (PII, injection, `response_format`), dashboard, OTel, k6 and the playground.
+Features deferred or cut (see the cut line in `AGENTS.md`). Done so far: auth, usage rows, streaming proxy, providers, routing, retries/breaker/fallback, rate limits and budgets, embeddings, exact and semantic caches, PII masking, injection scoring, `response_format` validation. Still to come: the real-embedder paraphrase numbers, the optional LLM injection classifier, dashboard, OTel, k6 and the playground.
 
 | Item | Why deferred |
 |---|---|

@@ -5,15 +5,15 @@
 [![CI](https://github.com/akshatdevnani/GateKeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/akshatdevnani/GateKeeper/actions/workflows/ci.yml)
 Live: https://gatekeeper-gateway-tdte.onrender.com (free tier: the first request after 15 minutes idle takes about a minute to wake it; API key required)
 
-> Status: **Week 2 built locally; Ship #2 pending Upstash.** Week 1 (streaming proxy, hashed keys, usage and cost) is live on Render + Neon. Week 2 adds provider adapters, retries, circuit breakers, fallback, routing aliases, embeddings, and Redis rate limits and budgets; it runs locally and in compose, and goes live once Upstash is added in Render. Caching and guardrails come in Week 3, the dashboard and benchmarks in Week 4.
+> Status: **Week 3 built locally; Ship #2 pending Upstash, Ship #3 pending.** Week 1 (streaming proxy, hashed keys, usage and cost) is live on Render + Neon. Week 2 adds provider adapters, retries, circuit breakers, fallback, routing aliases, embeddings, and Redis rate limits and budgets. Week 3 adds the exact and semantic caches, PII masking, injection scoring and `response_format` validation; both run locally and in compose. The semantic cache needs `GEMINI_API_KEY` in production. The paraphrase evaluation (Gemini, 100 items, 200 queries) gave a 11% paraphrase hit rate and 0% wrong hits at the default threshold 0.92 (21% and one wrong hit at 0.90; 4% at 0.95). The dashboard and benchmarks come in Week 4.
 
 ## What it does
 - Authenticates virtual API keys (`gk_…`) and maps them to tenants.
 - Enforces per-key rate limits and per-tenant monthly $ budgets, correctly across replicas (Redis Lua, reserve then reconcile; falls back to local limits if Redis is down or unset).
 - Routes through `gk/cheap`, `gk/fast` and `gk/smart` aliases by cost, latency, capability and plan tier; retries with backoff and jitter, per-provider circuit breakers, and fails over to another provider before the first streamed byte.
 - Providers: OpenAI-compatible (Groq, Gemini, Ollama, mock) and a native Anthropic adapter (fixture-tested only, no key). `POST /v1/embeddings` for embedding models.
-- Masks PII and secrets before prompts reach a provider, and scores prompt-injection attempts. *(Week 3)*
-- Caches answers (exact and semantic) per tenant. *(Week 3)*
+- Masks PII and secrets (reversible per-request placeholders, restored in the answer, streams included) before prompts reach a provider, and scores prompt-injection attempts (`400 policy_violation` above the threshold).
+- Caches answers per tenant: exact (Redis) and semantic (pgvector, 0.92 cosine); hits cost $0 and are replayed as SSE for streams. `x-gatekeeper-cache: hit|semantic|miss|bypass`. Validates `response_format` on non-stream answers (`502 response_format_violation`).
 - Records tokens, cost, TTFT, latency and gateway overhead for every call, shown on a dashboard *(dashboard: Week 4)*.
 
 ## Documentation

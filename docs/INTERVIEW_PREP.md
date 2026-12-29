@@ -38,7 +38,19 @@ Different embedding models produce different vector spaces and dimensions. Falli
 A pinned model with no outage protection defeats the product. The substitute is same-tier, on another provider, and visible in `x-gatekeeper-model`; clients opt out with `x-gatekeeper-fallback: off`.
 
 **How do you know the semantic cache isn't returning wrong answers?**
-A labelled paraphrase set with "near but different" negatives; I report wrong-hit rate next to hit rate at three thresholds. _(Add: numbers and a real wrong hit.)_
+A labelled paraphrase set (100 bases, each with a paraphrase and a "near but different" negative) run with Gemini `gemini-embedding-001`; I report wrong-hit rate next to hit rate. Measured: at 0.98 1% hit; 0.95 4%; 0.92 11% with 0% wrong; 0.90 21% with one wrong hit ("5% annual **simple** interest" matched "…**compound** interest" at similarity 0.9197). I chose 0.92 (ADR-041) and say plainly that 0 wrong hits comes from a small set. Beyond the number, the design limits the damage: lookups are filtered by tenant, model, context hash and embedding model; only single-turn plain-text requests qualify; PII prompts never use it. The cost is an embed call (p50 440 ms, p95 859 ms from India) on eligible misses.
+
+**Why is an exact-cache hit still rate limited, and why is it $0?**
+The limiter protects the gateway itself, so a hit consumes a token; the budget reservation is reconciled to 0 because no provider was called (ADR-040).
+
+**Why did you reject Ajv for `response_format`?**
+It compiles schemas into generated code, and schemas come from tenants. `@cfworker/json-schema` interprets them instead. A violation is a 502 with tokens billed, no repair or retry (ADR-038).
+
+**How good is the injection detector?**
+Weighted heuristic rules, threshold 0.8, linear-time regexes: 89.4% detected (42/47) and 2.1% false positives (1/47) on my corpus. It misses mild jailbreaks, "sudo mode" and a fake `System:` line. It is defence in depth, and an LLM classifier is deferred.
+
+**What did code review catch in Week 3?**
+Two GPT rounds found real bugs, for example raw provider PII being cached, a masking-off leak into the semantic cache, a stream that failed validation seeding a cache hit, a quadratic regex and a stalled Postgres lookup (see the implementation log).
 
 **Why partition the usage table?**
 Append-only, fastest-growing table; dropping a month is O(1) retention. Cost: unique constraints must include `ts`, so idempotency uses `(request_id, ts)` with `ts` fixed at request start.
@@ -47,7 +59,7 @@ Append-only, fastest-growing table; dropping a month is O(1) retention. Cost: un
 Floats drift; integers are exact and fast in both JS and SQL. Cost is snapshotted per row so price changes never rewrite history.
 
 **How is PII handled in streams?**
-Placeholders are restored through a small rolling buffer so a placeholder split across chunks is still restored, without holding back the stream.
+Placeholders are restored through a small rolling buffer that holds back only a possible placeholder prefix, so a placeholder split across chunks is still restored without delaying other text. Tests split at every point and every pair of points. Held text is flushed before the finish chunk. Limit: live streams restore as plain text, not JSON-aware.
 
 **What would you change at 100× scale?**
 _(To write after load testing: likely Redis Cluster, rollup tables / ClickHouse for analytics, shared breaker state, worker threads for guardrails, possibly Go for the proxy core.)_

@@ -2,7 +2,7 @@
 
 Postgres (pgvector image locally, Neon in prod) is the **source of truth**. Redis holds live counters and the exact cache; if a Redis counter is missing it's rebuilt from Postgres. Money is always integer **micro-dollars** (`bigint`); timestamps are `timestamptz` in UTC.
 
-> Status: implemented in `db/migrations/0001_init.sql` (tenants, api_keys, model_prices, usage). `semantic_cache` is Week 3. Applied migrations are tracked in `schema_migrations(version, name, checksum, applied_at)` (checksum = SHA-256 of the LF-normalised file). `usage` partitions are named `usage_yYYYYmMM` (UTC month boundaries) and are created idempotently by `gk_ensure_usage_partitions(months_ahead)`, called by the migration, at boot (after migrating or verifying, under the same `pg_try_advisory_lock` as the daily job) and every 24 h, and by the CLIs; rows already in `usage_default` for a missing month are moved into the new partition before it is attached; `usage_default` catches anything else. If a table below differs from the SQL file, the SQL wins.
+> Status: implemented in `db/migrations/0001_init.sql` (tenants, api_keys, model_prices, usage) and `0005_semantic_cache.sql` (`semantic_cache`). Applied migrations are tracked in `schema_migrations(version, name, checksum, applied_at)` (checksum = SHA-256 of the LF-normalised file). `usage` partitions are named `usage_yYYYYmMM` (UTC month boundaries) and are created idempotently by `gk_ensure_usage_partitions(months_ahead)`, called by the migration, at boot (after migrating or verifying, under the same `pg_try_advisory_lock` as the daily job) and every 24 h, and by the CLIs; rows already in `usage_default` for a missing month are moved into the new partition before it is attached; `usage_default` catches anything else. If a table below differs from the SQL file, the SQL wins.
 
 ## Relationships
 ```mermaid
@@ -98,21 +98,26 @@ PK `(provider, model, effective_from)`; migration 0003 adds `CHECK (effective_fr
 - Partitions: the migration creates the current month + 3 ahead + a `DEFAULT` partition. The gateway runs an idempotent `ensure_partitions()` at boot and daily, guarded by a Postgres advisory lock so only one replica does it. Retention = `DROP` old partitions.
 
 ### semantic_cache
+Migration `0005_semantic_cache.sql` (`CREATE EXTENSION IF NOT EXISTS vector`; needs pgvector ≥ 0.8). Implemented in `packages/semcache`; rationale in [ADR-035](DESIGN_DECISIONS.md). **No prompt text is stored**, only the embedding and the response entry.
+
 | Column | Type | Notes |
 |---|---|---|
-| id | bigint PK | |
-| tenant_id | uuid FK | |
-| model | text | served model |
-| sys_hash | bytea | hash of the system prompt |
-| embedding_model | text | ADR-011 |
-| masked_prompt | text | |
-| embedding | vector(768) | fixed dimension; changing the model means a new column + re-embedding |
-| response | jsonb | masked response |
-| hits | int DEFAULT 0 | |
-| created_at, expires_at | timestamptz | |
+| id | bigint GENERATED ALWAYS AS IDENTITY PK | |
+| tenant_id | uuid NOT NULL FK → tenants, `ON DELETE CASCADE` | every query is scoped by it |
+| model | text NOT NULL | public model id that served the answer |
+| context_hash | bytea NOT NULL, `CHECK (octet_length = 32)` | SHA-256 of the canonical request without the user message: system/developer prompt, sampling params, `response_format`, `max_tokens`. Replaces the planned `sys_hash`. |
+| embedding_model | text NOT NULL | ADR-011; a model change simply misses |
+| embedding | vector(768) NOT NULL | fixed dimension; changing the model means a new column + re-embedding |
+| response | jsonb NOT NULL | `CacheEntry` v1 (masked content, finish reason `stop`, original token counts, provider, public model); zod-validated on read |
+| hits | int NOT NULL DEFAULT 0 | incremented in the background on a hit |
+| created_at | timestamptz NOT NULL DEFAULT now() | |
+| expires_at | timestamptz NOT NULL | now + `SEMCACHE_TTL_S` (7 days) |
 
-Indexes: HNSW `(embedding vector_cosine_ops)`, btree `(tenant_id, model, sys_hash)`.
-**Pitfall:** HNSW filters after the approximate search, so strict tenant/model filters can return zero rows even when matches exist. Use pgvector ≥ 0.8 iterative scans (verify Neon's version) or a larger `ef_search`; covered by a test.
+There is **no `masked_prompt` column** (deviation from the original plan, for privacy).
+
+Indexes: HNSW `semantic_cache_embedding_idx (embedding vector_cosine_ops)`, btree `semantic_cache_scope_idx (tenant_id, model, context_hash, embedding_model)`, btree `semantic_cache_expires_idx (expires_at)`.
+Lookup: `tenant_id`, `model`, `context_hash`, `embedding_model` equal, `expires_at > now()`, cosine distance ≤ `1 − threshold`; `ORDER BY embedding <=> $q LIMIT 10` in a `MATERIALIZED` CTE, then an exact re-sort and `LIMIT 1`. Expired rows are purged daily in batches of 1000.
+**Pitfall:** HNSW filters after the approximate search, so strict tenant/model filters can return zero rows even when matches exist. Each lookup runs in a transaction with `SET LOCAL hnsw.iterative_scan = relaxed_order`, `hnsw.ef_search = 100` and a `statement_timeout` (the 100 ms lookup deadline); covered by an integration test with 300 nearer rows of another tenant.
 
 ## Redis keyspace
 `{…}` is a hash tag: keys used by the same Lua script share a slot, so the script stays valid on a cluster.
@@ -122,7 +127,7 @@ Indexes: HNSW `(embedding vector_cosine_ops)`, btree `(tenant_id, model, sys_has
 | `gk:{t:<tenant>}:rl:<key_id>` | hash `{tokens, ts_ms}`; `tokens` in fixed-point units (1 token = 60000) | time to full refill + 1 s, minimum 60 s | token bucket |
 | `gk:{t:<tenant>}:spend:<yyyymm>` | integer string (micro-dollars, reserved + settled) | ≈ 35 days | monthly budget counter; month from the request-start UTC timestamp |
 | `gk:{<scope>}:sw:<name>` | hash `{w, cur, prev}` | 2 × window | sliding-window counter (implemented, wired in Week 4) |
-| `gk:{t:<tenant>}:c:<sha256>` | string (compressed JSON) | configurable | exact cache (Week 3) |
-| `gk:sf:<sha256>` | string | request deadline | optional singleflight lock |
+| `gk:{t:<tenant>}:c:<sha256>` | string (JSON `CacheEntry` v1, not compressed; ≤ `CACHE_MAX_ENTRY_BYTES`) | `CACHE_EXACT_TTL_S` (24 h) | exact cache; the hash covers the raw canonical request + tenant + resolved model + masking mode (ADR-034) |
+| `gk:sf:<sha256>` | string | request deadline | optional singleflight lock (**not implemented**) |
 
 A missing `spend` key is never created from a delta: `admit.lua` returns `missing_spend`, the gateway rebuilds it with `SELECT COALESCE(SUM(cost_micros),0) FROM usage` for the tenant and month and seeds it with `SET NX EX`, then retries once (ADR-033). Tenant and key ids may not contain braces or whitespace. Scripts read time with Redis `TIME`.

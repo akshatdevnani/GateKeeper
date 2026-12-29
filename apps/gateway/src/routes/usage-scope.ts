@@ -119,6 +119,7 @@ export function createUsageScopes(opts: UsageScopeOptions): {
       error_code: errorCode,
       attempts: 0,
       fallback: false,
+      cache: null,
     });
   };
 

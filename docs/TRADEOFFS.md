@@ -17,6 +17,13 @@ Summary of what each decision buys and what it costs. Full reasoning and rejecte
 | Monthly partitions | Cheap retention; learning | Unique keys must include `ts`; partition upkeep | 010 |
 | One hosted embedding model | Measurements transfer to prod | External call on hot path; dev needs a key | 011 |
 | Caches on by default | Maximum savings and demo impact | Wrong-hit risk for personalised apps | 012 |
+| Exact key from the raw request + masking mode; missing temperature = bypass | No cross-tenant or cross-policy leaks; only deterministic requests are cached | Fewer hits (callers that omit `temperature` never hit); a PII prompt's key still needs the raw text hashed | 034 |
+| Semantic cache: HNSW + filters + exact re-sort, 0.92, 1000 ms embed / 100 ms lookup | Bounded latency; filters stay correct under HNSW; threshold picked from measurement (0.92: 11% hit, 0% wrong; 0.90: a real wrong hit) | Up to ~1 s added on eligible misses; the overhead metric includes embed time; timeouts skip the cache | 035, 041 |
+| Per-request reversible placeholders | The provider never sees the PII; the client still gets a natural answer | No names or addresses; Luhn-valid IDs and 10-digit numbers may be over-masked; live streams restore as plain text | 036 |
+| Heuristic injection scoring (threshold 0.8) | Linear time, no extra call, explainable | 89.4% detection, 2.1% false positives on the corpus; mild jailbreaks slip through | 037 |
+| `response_format` validated with `@cfworker/json-schema` | No generated code from tenant schemas | 502 on violation with tokens still billed; no repair or retry | 038 |
+| Every cache error is a miss | A cache outage never fails a request | Lost savings during outages; background stores are best effort | 039 |
+| A hit costs $0 but takes a rate-limit token | Limits protect the gateway, not just the provider | A cache-heavy client still hits its rpm | 040 |
 | Per-replica breaker | Simple, zero-latency | Replicas learn independently | 013 |
 | Async usage writer | Off the hot path | ≤ ~1 s of rows lost on crash | 014 |
 | Auth LRU 30 s | Near-zero auth cost | ≤ 30 s revocation delay | 015 |

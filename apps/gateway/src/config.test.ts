@@ -32,8 +32,44 @@ describe('loadConfig', () => {
       redisUrl: undefined,
       redisCommandTimeoutMs: 100,
       gatewayReplicas: 1,
+      cacheExactTtlS: 86400,
+      cacheMaxTemperature: 0.2,
+      cacheMaxEntryBytes: 65536,
+      semcacheEmbeddingModel: undefined,
+      semcacheThreshold: 0.92,
+      semcacheEmbedTimeoutMs: 1000,
+      semcacheLookupTimeoutMs: 100,
+      semcacheTtlS: 604800,
+      piiMasking: true,
+      injectionThreshold: 0.8,
+      injectionAction: 'block',
     });
     expect(Object.isFrozen(config)).toBe(true);
+  });
+
+  it('parses the cache and guardrail settings and rejects bad values', () => {
+    const config = loadConfig({
+      DATABASE_URL: DB,
+      PII_MASKING: 'off',
+      INJECTION_ACTION: 'log',
+      INJECTION_THRESHOLD: '0.5',
+      SEMCACHE_EMBEDDING_MODEL: 'mock/mock-embed',
+      CACHE_MAX_TEMPERATURE: '0',
+    });
+    expect(config).toMatchObject({
+      piiMasking: false,
+      injectionAction: 'log',
+      injectionThreshold: 0.5,
+      semcacheEmbeddingModel: 'mock/mock-embed',
+      cacheMaxTemperature: 0,
+    });
+    expect(() => loadConfig({ DATABASE_URL: DB, PII_MASKING: 'maybe' })).toThrow(/PII_MASKING/);
+    expect(() => loadConfig({ DATABASE_URL: DB, INJECTION_ACTION: 'drop' })).toThrow(
+      /INJECTION_ACTION/,
+    );
+    expect(() => loadConfig({ DATABASE_URL: DB, SEMCACHE_THRESHOLD: '1.5' })).toThrow(
+      /SEMCACHE_THRESHOLD/,
+    );
   });
 
   it('coerces numeric strings', () => {

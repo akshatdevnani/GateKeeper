@@ -5,6 +5,8 @@ import type { UsageRow, UsageWriter } from './usage/writer.ts';
 
 export type ChatOutcome = 'ok' | 'upstream_error' | 'client_aborted' | 'timeout' | 'rejected';
 
+export type CacheStatus = 'hit' | 'semantic' | 'miss' | 'bypass';
+
 export interface UsageRecord {
   /** Fixed once, when the request starts (after auth). */
   ts: Date;
@@ -38,6 +40,8 @@ export interface UsageRecord {
   attempts: number;
   /** True when the response came from a candidate other than the first. */
   fallback: boolean;
+  /** Cache outcome; null when the request never reached the cache stage (or is not cacheable). */
+  cache: CacheStatus | null;
 }
 
 export interface UsageDeps {
@@ -67,6 +71,8 @@ function cleanRoute(route: string | null): string | null {
 const PG_MAX_BIGINT = 2n ** 63n - 1n;
 
 function costOf(deps: UsageDeps, record: UsageRecord): bigint {
+  // A cache hit costs nothing; the row keeps the original tokens so "$ saved" can be priced later.
+  if (record.cache === 'hit' || record.cache === 'semantic') return 0n;
   if (!record.provider || !record.upstream_model) return 0n;
   if (record.input_tokens === null && record.output_tokens === null) return 0n;
   const price = deps.prices?.lookup(record.provider, record.upstream_model, record.ts);
@@ -128,7 +134,7 @@ export function recordUsage(deps: UsageDeps, record: UsageRecord): bigint {
     latency_ms: toInt(record.latency_ms) ?? 0,
     overhead_ms: toInt(record.overhead_ms),
     status: record.http_status,
-    cache: null,
+    cache: record.cache,
     fallback: record.fallback,
     attempts: record.attempts,
     client_aborted: record.client_aborted,

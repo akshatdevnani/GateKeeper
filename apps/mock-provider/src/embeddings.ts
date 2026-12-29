@@ -1,6 +1,7 @@
 /**
- * Fake `/v1/embeddings` payloads: deterministic, unit-length vectors seeded from the input text,
- * so the same input always gives the same vector and different inputs differ. Honours
+ * Fake `/v1/embeddings` payloads: deterministic, unit-length bag-of-words vectors (feature hashing),
+ * so the same input always gives the same vector, texts sharing words are similar and unrelated
+ * texts are not. Honours
  * `dimensions` (default 768, the gateway's fixed size) and `encoding_format` (float | base64).
  */
 import { createHash } from 'node:crypto';
@@ -32,15 +33,28 @@ function items(input: EmbeddingsBody['input']): string[] {
   );
 }
 
+function tokensOf(text: string): string[] {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.length > 0 ? words : [text];
+}
+
+/**
+ * Bag-of-words feature hashing: each word adds +1/-1 to one bucket chosen by its hash. Texts that
+ * share most words get a high cosine, unrelated texts about zero, so semantic-cache behaviour
+ * (hit on a reworded prompt, miss on a different one) can be exercised with no real model.
+ */
 function vectorFor(text: string, dimensions: number): number[] {
-  const values: number[] = [];
-  for (let block = 0; values.length < dimensions; block++) {
-    const digest = createHash('sha256').update(`${block}:${text}`).digest();
-    for (let i = 0; i + 4 <= digest.length && values.length < dimensions; i += 4) {
-      values.push(digest.readInt32LE(i) / 2 ** 31);
-    }
+  const values = new Array<number>(dimensions).fill(0);
+  for (const word of tokensOf(text)) {
+    const digest = createHash('sha256').update(word).digest();
+    const bucket = digest.readUInt32LE(0) % dimensions;
+    values[bucket] = (values[bucket] ?? 0) + (((digest[4] ?? 0) & 1) === 1 ? 1 : -1);
   }
-  const norm = Math.sqrt(values.reduce((sum, v) => sum + v * v, 0)) || 1;
+  const norm = Math.sqrt(values.reduce((sum, v) => sum + v * v, 0));
+  if (norm === 0) {
+    values[0] = 1;
+    return values;
+  }
   return values.map((v) => v / norm);
 }
 

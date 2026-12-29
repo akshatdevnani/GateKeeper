@@ -30,7 +30,7 @@ A malformed, unknown, revoked or disabled-tenant key all return the identical `4
 |---|---|
 | `x-request-id` | Used if it matches `[A-Za-z0-9._-]{1,128}`, otherwise a UUID is generated |
 | `x-gatekeeper-fallback: off` | **Implemented.** Pin the request to the requested model; no substitute models (retries still apply) |
-| `x-gatekeeper-cache: no-store` | Bypass read and write of both caches (planned, Week 3) |
+| `x-gatekeeper-cache: no-store` | **Implemented (Week 3).** Bypass read and write of both caches; the response carries `x-gatekeeper-cache: bypass` |
 | `x-gatekeeper-fault` | Fault injection for demos; honoured **only** for `debug_trace` keys (planned, Week 4) |
 
 ### Response headers
@@ -43,7 +43,7 @@ A malformed, unknown, revoked or disabled-tenant key all return the identical `4
 | `x-ratelimit-remaining-requests` | Whole tokens left in the bucket (≥ 0) |
 | `x-ratelimit-reset-requests` | Time until the bucket is full again, seconds with up to 3 decimals, e.g. `1.5s` |
 | `retry-after` | Integer seconds (≥ 1) on `429`; also `1` on `503 all_providers_unavailable` and forwarded on `503 upstream_rate_limited` |
-| `x-gatekeeper-cache` | `hit` · `semantic` · `miss` · `bypass` (planned, Week 3) |
+| `x-gatekeeper-cache` | **Implemented (Week 3).** On every chat response, including errors after admission: `hit` (exact cache), `semantic` (semantic cache), `miss` (cache consulted, nothing usable found), `bypass` (not consulted: ineligible request, `no-store`, tenant flag off, Redis degraded, 400 policy block). On a hit, `x-gatekeeper-provider` and `x-gatekeeper-model` name the entry's original provider and model. Not set on `429` or other pre-admission errors |
 | `server-timing` | Gateway vs upstream time (planned, Week 4) |
 | `x-gatekeeper-trace` | `debug_trace` keys only: JSON list of `{stage, decision, ms}` (planned, Week 4) |
 
@@ -116,7 +116,8 @@ Shape: `{ "error": { "message": string, "type": string, "code": string } }`
 | Missing/invalid/revoked key | 401 | `authentication_error` | `invalid_api_key` |
 | Model not allowed for plan (tier) | 403 | `permission_error` | `model_not_allowed` |
 | Invalid body | 400 | `invalid_request_error` | `invalid_request_body` |
-| Injection / policy block (Week 3) | 400 | `invalid_request_error` | `policy_violation` |
+| Injection / policy block | 400 | `invalid_request_error` | `policy_violation` |
+| Non-stream response does not match `response_format` | 502 | `api_error` | `response_format_violation` |
 | Rate limit | 429 | `rate_limit_error` | `rate_limit_exceeded` |
 | Budget exhausted | 429 | `insufficient_quota` | `budget_exceeded` |
 | All candidates failed | 502 | `api_error` | `upstream_error` |
@@ -152,3 +153,38 @@ Both carry `retry-after` (whole seconds, at least 1) and the three `x-ratelimit-
 | After the first byte | SSE event | `upstream_stream_error`; no `[DONE]` follows. Upstream in-band error events are replaced by this gateway event, never forwarded verbatim |
 
 Which failures are retried and which fall back is defined in ADR-030. Raw provider error bodies are never returned or logged.
+
+### Caching and guardrails (implemented in Week 3, ADR-034 to ADR-040)
+
+**Cache behaviour.** A request is cached only when it has a `temperature` ≤ `CACHE_MAX_TEMPERATURE` (default 0.2; **no temperature = bypass**), no `tools`/`functions`/`tool_choice`/`function_call`, no `logprobs`/`top_logprobs`, `n` not above 1, and no `x-gatekeeper-cache: no-store` header. Only answers with `finish_reason: stop`, one choice, text content and no tool calls are stored. The semantic cache additionally needs `[system|developer] + one user message` of plain text with no extra message fields (such as `name`) and no PII in the prompt. A hit returns the stored answer (JSON, or an SSE replay with `[DONE]`; a usage chunk only if `stream_options.include_usage` is true), costs $0 (usage row `cost_micros = 0`) and still consumes a rate-limit token. `usage` in a hit reports the original token counts.
+
+**Prompt injection block**: when the score reaches `INJECTION_THRESHOLD` and `INJECTION_ACTION=block`:
+```json
+HTTP 400
+{ "error": { "message": "The request was blocked by a content policy.", "type": "invalid_request_error", "param": null, "code": "policy_violation" } }
+```
+The message never says which rule matched. The usage row has status `rejected`; logs hold the score and rule ids only.
+
+**`response_format` violation** (non-stream only; the model's output is not valid JSON, or does not match the `json_schema`):
+```json
+HTTP 502
+{ "error": { "message": "The model response did not match the requested response_format.", "type": "api_error", "param": null, "code": "response_format_violation" } }
+```
+The provider's tokens are still billed and the answer is not cached. No repair or retry is attempted. Streams, schemas over 64 KiB, malformed schemas, refusals and tool calls are not validated.
+
+**PII masking.** Emails, phone numbers, cards (Luhn), Aadhaar (Verhoeff), PAN and secrets in message text are replaced by placeholders such as `<EMAIL_1>` before the provider sees them, and restored in the response (streams included). `PII_MASKING=off` sends raw text and restores nothing. Names, addresses, tool-call arguments and images are not scanned; `/v1/embeddings` input is not masked.
+
+**Configuration** (all optional; see `.env.example`):
+| Variable | Default | Meaning |
+|---|---|---|
+| `CACHE_EXACT_TTL_S` | 86400 | Exact-cache entry lifetime |
+| `CACHE_MAX_TEMPERATURE` | 0.2 | Highest cacheable temperature |
+| `CACHE_MAX_ENTRY_BYTES` | 65536 | Larger answers are not stored |
+| `SEMCACHE_EMBEDDING_MODEL` | `gemini/gemini-embedding-001` when configured; compose uses `mock/mock-embed` | Public id of the embedding model; none = semantic cache off |
+| `SEMCACHE_THRESHOLD` | 0.92 | Minimum cosine similarity for a semantic hit (ADR-041) |
+| `SEMCACHE_EMBED_TIMEOUT_MS` | 1000 | Embedding budget per lookup; slower = skip the lookup. Eligible misses can add up to this much latency |
+| `SEMCACHE_LOOKUP_TIMEOUT_MS` | 100 | pgvector lookup deadline |
+| `SEMCACHE_TTL_S` | 604800 | Semantic row lifetime (7 days) |
+| `PII_MASKING` | `on` | `on` or `off` |
+| `INJECTION_THRESHOLD` | 0.8 | Score (0..1) at or above which `INJECTION_ACTION` applies |
+| `INJECTION_ACTION` | `block` | `block` (400) or `log` |

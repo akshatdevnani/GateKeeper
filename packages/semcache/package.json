@@ -1,0 +1,21 @@
+{
+  "name": "@gatekeeper/semcache",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Exact (Redis) and semantic (pgvector) response cache for OpenAI-style chat completions",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1"
+  }
+}

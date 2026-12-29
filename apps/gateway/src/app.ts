@@ -14,6 +14,7 @@ import { embeddingsRoutes } from './routes/embeddings.ts';
 import { BreakerRegistry } from './routes/upstream.ts';
 import { LatencyTracker } from './latency.ts';
 import { createLimits } from './limits/limits.ts';
+import { setupCache } from './cache/setup.ts';
 import { createInflightTracker } from './usage/inflight.ts';
 import type { ChatRouteOptions } from './routes/chat.ts';
 import { createReadiness, healthRoutes } from './routes/health.ts';
@@ -36,6 +37,8 @@ export interface BuildAppOptions {
 }
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+// Upper bound on waiting for background cache stores at shutdown.
+const CACHE_CLOSE_CAP_MS = 2000;
 
 function buildLoggerOptions(
   config: Config,
@@ -88,6 +91,20 @@ export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance
 
   app.decorate('readiness', createReadiness());
 
+  // server.close() only closes connections that are idle at that instant. A keep-alive connection
+  // whose response (e.g. a stream) finishes during shutdown would otherwise hold close() open until
+  // its keep-alive timeout, so close connections as they go idle until the server has closed.
+  let idleSweep: NodeJS.Timeout | undefined;
+  app.addHook('preClose', (done) => {
+    idleSweep = setInterval(() => app.server.closeIdleConnections(), 100);
+    idleSweep.unref();
+    done();
+  });
+  app.addHook('onClose', (_instance, done) => {
+    clearInterval(idleSweep);
+    done();
+  });
+
   app.addHook('onRequest', async (request, reply) => {
     void reply.header('x-request-id', request.id);
   });
@@ -133,11 +150,14 @@ export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance
   // onClose hooks run after the server has drained, so in-flight requests finish first. A handler
   // can still be recording its usage after the response ended, hence the explicit drain before the
   // limits (pending reconciles) and the usage writer close (bounded: shutdown has its own deadline).
+  // Background cache stores need Redis and Postgres, so they are awaited (briefly) here too.
+  let closeCache: () => Promise<void> = () => Promise.resolve();
   app.addHook('onClose', async () => {
     const drained = await inflight.drain(Math.max(1, Math.floor(config.shutdownTimeoutMs / 2)));
     if (!drained) {
       app.log.warn({ inflight: inflight.size() }, 'shutdown: requests still unrecorded; closing');
     }
+    await closeCache();
     await limits.close();
     await db.close?.();
   });
@@ -145,6 +165,13 @@ export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance
   installErrorHandlers(app);
   healthRoutes(app, config.readinessCheckTimeoutMs, () => limits.state());
   const catalogue = buildCatalogue(config);
+  const cache = setupCache(config, catalogue, limits, pool, app.log);
+  const stopPurge = cache.startPurge();
+  closeCache = () => cache.stage.close(CACHE_CLOSE_CAP_MS);
+  app.addHook('onClose', (_instance, done) => {
+    stopPurge();
+    done();
+  });
   // In-memory per replica (ADR-013): one breaker per provider and one latency EWMA per model.
   const breakers = new BreakerRegistry(config.breaker, app.log);
   const latency = new LatencyTracker();
@@ -163,7 +190,7 @@ export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance
       inflight,
       upstreamHeaders: opts.upstreamHeaders,
     };
-    chatRoutes(v1, shared);
+    chatRoutes(v1, { ...shared, cache: cache.stage });
     embeddingsRoutes(v1, shared);
     done();
   });

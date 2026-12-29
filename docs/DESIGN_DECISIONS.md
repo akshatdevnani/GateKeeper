@@ -49,6 +49,14 @@ Each Architecture Decision Record captures one decision: its context, the altern
 | 031 | Routing: plans, aliases and tiers | Accepted |
 | 032 | Embeddings: no cross-model fallback; Gemini at 768 dimensions | Accepted |
 | 033 | Rate limiter and budgets: Lua, fixed point, rebuild, degraded mode | Accepted |
+| 034 | Exact cache: canonical raw request, tenant-scoped Redis key | Accepted |
+| 035 | Semantic cache: pgvector HNSW, filtered, no prompt text stored | Accepted |
+| 036 | PII masking: reversible placeholders, streaming restorer, cache interplay | Accepted |
+| 037 | Injection scoring: weighted heuristics, LLM classifier deferred | Accepted |
+| 038 | `response_format` validation with an interpreting JSON Schema validator | Accepted |
+| 039 | Cache failure policy: every cache error is a miss | Accepted |
+| 040 | A cache hit costs $0 but still consumes a rate-limit token | Accepted |
+| 041 | Semantic cache threshold 0.92 and embed timeout 1000 ms, from measurement | Accepted |
 
 ---
 
@@ -205,7 +213,7 @@ Moving analytics to a columnar store.
 ### Context
 Different embedding models produce different vector spaces; hit and wrong-hit rates measured in dev wouldn't transfer to prod. Render can't run Ollama.
 ### Decision
-Gemini `gemini-embedding-001` with `output_dimensionality = 768` in both environments (verify model name and parameter against docs at implementation). `embedding_model` stored per row. Tests use a deterministic fake embedder. 80 ms timeout → skip semantic lookup.
+Gemini `gemini-embedding-001` with `output_dimensionality = 768` in both environments (verify model name and parameter against docs at implementation). `embedding_model` stored per row. Tests use a deterministic fake embedder. 80 ms timeout → skip semantic lookup (amended by ADR-041: now 1000 ms).
 ### Alternatives
 - **Ollama `nomic-embed-text` in dev, a different model in prod:** $0 dev; measurements don't transfer.
 - **Local ONNX model in-process (MiniLM, 384-d):** no network; CPU on the event loop and RAM pressure on free tiers.
@@ -215,11 +223,11 @@ Dev semantic-cache work needs a free Gemini key; external dependency on the hot 
 Free-tier limits or latency become a problem → local ONNX in a worker thread.
 
 ## ADR-012: Caching defaults and PII rules
-- Status: Accepted · Date: 2026-11-29
+- Status: Accepted (refined by [ADR-034](#adr-034-exact-cache-canonical-raw-request-tenant-scoped-redis-key), ADR-035 and ADR-036) · Date: 2026-11-29
 ### Context
 Caching saves money but risks wrong or leaked answers.
 ### Decision
-Exact and semantic caches **on by default**, switchable per tenant (`cache_exact`, `cache_semantic`). Eligibility: temperature ≤ 0.2, no tools, no `no-store` header; semantic only for single-turn requests, threshold 0.95. When PII is detected: the exact key is built from the **raw** normalised request, the **masked** response is stored, and the semantic cache is skipped.
+Exact and semantic caches **on by default**, switchable per tenant (`cache_exact`, `cache_semantic`). Eligibility: temperature ≤ 0.2, no tools, no `no-store` header; semantic only for single-turn requests, threshold 0.95 (amended by ADR-041: now 0.92). When PII is detected: the exact key is built from the **raw** normalised request, the **masked** response is stored, and the semantic cache is skipped.
 ### Alternatives
 - **Semantic opt-in:** safer for personalised apps; fewer demo hits.
 - **Masked-prompt keys:** more hits; two prompts differing only in PII value would share an answer.
@@ -651,3 +659,178 @@ Limits and monthly budgets must stay exact with 3 replicas, survive Redis loss, 
 Tested concurrency: 200 parallel admits on burst 10 allow exactly 10; 50 reserves of 30 on budget 1000 allow exactly 33 (spend 990). Small accuracy windows are listed in LIMITATIONS (usage rows batched for ~1 s at rebuild, local in-flight at handoff, ambiguous timeouts). Budget changes reach the limiter through the 30 s auth cache (ADR-015).
 ### Revisit when
 Redis Cluster is used (slot placement of the tag) or billing needs exact reconciliation (→ reservation ids).
+
+## ADR-034: Exact cache: canonical raw request, tenant-scoped Redis key
+- Status: Accepted · Date: 2026-12-29 · Refines ADR-012
+### Context
+Identical requests should cost $0 and skip the provider, but a cache that serves a stale, wrong-model or other tenant's answer is worse than none.
+### Decision
+- **Key:** `gk:{t:<tenant>}:c:<sha256>`. The hash covers the canonical JSON (recursively sorted keys, `undefined` dropped) of the request body **minus** `model, stream, stream_options, user, metadata, store, service_tier`, **plus** `tenantId`, the **resolved public model id** of the first routed candidate, and the masking mode (`gk_pii_masking`, so `PII_MASKING=on` and `off` never share entries). The body has the effective `max_tokens` (ADR-019) filled in. A message whose `content` is an array with exactly one plain text part is normalised to the string; multi-part arrays keep their part boundaries (masking scans each part separately). No trimming, no lowercasing: a different string is a different prompt. The `{t:<tenant>}` tag follows ADR-033.
+- **Raw, not masked:** the key is built from the raw request, so two prompts that differ only in an email never share an answer (ADR-036).
+- **Eligibility** (`eligibility()`): not `x-gatekeeper-cache: no-store`; tenant `cache_exact` on; Redis present and not degraded (ADR-009); `temperature` present and ≤ `CACHE_MAX_TEMPERATURE` (0.2); no `tools`, `functions`, `tool_choice` or `function_call`; no `logprobs`/`top_logprobs`; `n` not above 1. **A missing temperature means bypass**: the provider default is about 1.0, which is not deterministic enough to replay.
+- **What is stored** (`CacheEntry` v1, zod-validated on every read): upstream `model`, `content`, `finish_reason: "stop"`, original prompt/completion token counts, `system_fingerprint`, `provider`, `public_model`. Stored only when the answer has exactly one choice, `finish_reason` is `stop`, content is a non-empty string, and there are no tool calls, function call or refusal. **Reasoning text is not stored**: it is provider-internal, large, and a hit has no use for it.
+- **Size and lifetime:** entries over `CACHE_MAX_ENTRY_BYTES` (64 KiB) are not stored; a stream stops accumulating once it passes the cap. TTL `CACHE_EXACT_TTL_S` (24 h).
+- **Lookup vs store model:** lookup uses `candidates[0].publicId`; the store uses the model that actually served. A fallback answer is therefore only replayed when that same model would be chosen first again.
+- A hit is returned as JSON, or as an SSE replay (role chunk, one content chunk, finish chunk, optional usage chunk only when the client asked for `include_usage`, `[DONE]`).
+### Alternatives
+- **Key from the masked prompt:** more hits, but two prompts that differ only in PII values would share an answer. Rejected (ADR-012).
+- **Key on the alias the client sent (`gk/cheap`):** the alias resolves to different models over time. Rejected; the resolved model is in the key.
+- **Cache missing-temperature requests:** more hits, but sampling at 1.0 makes the cached answer one random draw. Rejected.
+- **Store tool calls, refusals, `length`/`content_filter` finishes or multi-choice answers:** replay semantics get murky (partial or policy outputs). Rejected.
+- **Store reasoning text:** large and not part of the answer contract. Rejected.
+- **Singleflight for identical concurrent misses:** one Redis lock round trip per miss. Rejected; documented in LIMITATIONS.
+- **Compress entries:** CPU on the hot path for a 64 KiB cap. Not done.
+### Consequences
+Cross-tenant sharing is structurally impossible (tenant in key and hash tag). Hit rate depends on clients sending the same bytes. A stale answer can live up to 24 h; clients can send `no-store`.
+### Revisit when
+Hit rates are low because of trivially different requests (add safe normalisation), or Redis Cluster is used.
+
+## ADR-035: Semantic cache: pgvector HNSW, filtered, no prompt text stored
+- Status: Accepted · Date: 2026-12-29 · Refines ADR-005, ADR-011 and ADR-012
+### Context
+Paraphrased questions should hit the cache, but similarity is not equivalence: a wrong hit serves a wrong answer. Postgres already holds the vectors (ADR-005), and a pgvector HNSW index with a tenant filter has a known pitfall.
+### Decision
+- **Table `semantic_cache`** (migration `0005`): `tenant_id`, `model`, `context_hash` (bytea, SHA-256), `embedding_model`, `embedding vector(768)`, `response jsonb`, `hits`, `created_at`, `expires_at`; HNSW `vector_cosine_ops` index, btree on `(tenant_id, model, context_hash, embedding_model)` and on `expires_at`. **This deviates from the original plan:** `context_hash` replaces `sys_hash` (it also covers sampling params, `response_format` and `max_tokens`, because those change the answer), and **there is no `masked_prompt` column**: no prompt text is ever stored (privacy; debuggability lost on purpose).
+- **Lookup filter:** `tenant_id`, `model`, `context_hash`, `embedding_model`, `expires_at > now()`, and distance within `1 - threshold`. `context_hash` is the hash of the body without the user message.
+- **HNSW filter pitfall:** HNSW returns the `ef_search` nearest rows of the whole table and filters afterwards, so another tenant's nearer rows can hide this tenant's match. Each lookup runs in a transaction with `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector ≥ 0.8). `relaxed_order` can return slightly out-of-order rows, so the candidates (`LIMIT 10`) sit in a `MATERIALIZED` CTE and are **re-sorted exactly** before taking the nearest. An integration test with 300 nearer rows of another tenant fails if iterative scan is off.
+- **Threshold 0.95** cosine (`SEMCACHE_THRESHOLD`); amended by ADR-041: the default is now **0.92**, from the paraphrase eval (0.95 gave a 4% hit rate; 0.90 gave a real wrong hit).
+- **Deadlines:** embed timeout 1000 ms (`SEMCACHE_EMBED_TIMEOUT_MS`; was 80 ms in ADR-011, amended by ADR-041) and a 100 ms lookup deadline (`SEMCACHE_LOOKUP_TIMEOUT_MS`). The lookup transaction also sets `statement_timeout`, and a connection that exceeded the deadline is destroyed instead of returned to the pool, so a stalled Postgres cannot block requests or poison the pool.
+- **Eligible requests:** all exact-cache rules (ADR-034) plus: tenant `cache_semantic` on, no PII detected (ADR-036), and a **single-turn plain-text** shape: `[system|developer]? + one user message` with one text part. **A message with any field besides `role` and `content` (for example `name`) makes the request ineligible**, because the context hash would otherwise ignore it. Only the user message text is embedded.
+- **Store:** after a successful miss, in the background; if the lookup embed timed out, the store embeds again (2 s timeout) off the response path. `recordHit` is fire-and-forget.
+- **Lifetime:** `SEMCACHE_TTL_S` 7 days; expired rows are ignored by lookups and purged by a daily timer in batches of 1000.
+- **Embedding model fixed at 768 dims** (ADR-011/032); a different model or width needs a new column and re-embedding. Rows carry `embedding_model`, so a model change simply misses.
+### Alternatives
+- **Store the masked prompt for debugging:** privacy risk for a cache that outlives requests. Rejected.
+- **Pre-filter by partition per tenant or one table per tenant:** operational weight. Rejected; iterative scan plus an exact re-sort is enough at this scale.
+- **Trust `relaxed_order` as is:** can return a farther row first. Rejected for the exact re-sort.
+- **Multi-turn semantic caching:** needs the whole conversation embedded; hit rate collapses. Rejected.
+- **A lower threshold (0.90):** more hits, more wrong hits. Left to the eval.
+- **A separate vector store (Qdrant, Redis vector search):** a new service (ADR-005).
+### Consequences
+Semantic hits cost one embedding call (about the embed latency) before the lookup, reported separately from core overhead. Rows can only be inspected by id and metadata.
+### Revisit when
+The eval shows a wrong-hit rate above what the README should publish, the embed p95 from Render is well above 1000 ms, or a tenant needs multi-turn caching.
+
+## ADR-036: PII masking: reversible placeholders, streaming restorer, cache interplay
+- Status: Accepted · Date: 2026-12-29 · Refines ADR-012
+### Context
+Prompts may contain cards, ID numbers, emails, phones and secrets that must not reach a provider, yet the answer should still read naturally and caches must not leak raw values.
+### Decision
+- **Detection** (`packages/pii-scrub`, regex plus checksums): `SECRET` (known key prefixes, JWT, PEM), `CARD` (Luhn), `AADHAAR` (Verhoeff), `PAN`, `EMAIL`, `PHONE`. Overlaps keep the longer span; ties by priority `SECRET > CARD > AADHAAR > PAN > EMAIL > PHONE`. Linear-time patterns.
+- **Reversible placeholders:** one `PiiSession` per request issues `<TYPE_n>`, numbered per type by first appearance; the same value reuses its placeholder, so the same raw request always yields the same masked text. Literal placeholder-looking text already in the input is reserved so numbering skips it. `restore` replaces only placeholders the session issued. Text parts of every role are masked; tool-call arguments and images are not scanned.
+- **Streaming restorer:** one per choice and field (`content`, `reasoning`, `reasoning_content`). It holds back only a trailing fragment that could still become an issued placeholder, so ordinary text is forwarded immediately and TTFT is unaffected. Held text is flushed before the finish chunk (the chunk is split so text precedes `finish_reason`) and before `[DONE]`. When the session issued nothing, upstream bytes are forwarded untouched; otherwise events are re-serialised.
+- **Detection runs even when `PII_MASKING=off`.** Off means "send raw to the provider and do not restore", but the cache policy still needs to know PII is present, so the semantic cache is skipped and the masking mode is part of the exact key.
+- **Cache interplay (refines ADR-012):** the exact key uses the **raw** prompt; the stored entry holds the provider's **masked** content; on a hit, placeholders are restored with the current request's session (same raw request, same numbering). PII prompts never use the semantic cache. **A cache gate refuses to store a response whose own text contains raw PII** (the provider may echo a value it should not have), judged on the text the session did not issue.
+- **JSON-safe restore:** when `response_format` is `json_object`/`json_schema` and the content parses, restoration happens on the parsed string values and the result is re-serialised, so a raw value with quotes or newlines cannot break the JSON. Streams are restored as plain text (not JSON-aware).
+- **Output leak check:** non-stream output is scanned for PII the session did not issue; the result is a warning log with counts per type, never values. It does not alter or block the response.
+- Only `maskMessages` text is masked; `/v1/embeddings` input is not (documented limitation).
+### Alternatives
+- **Masked-prompt cache keys:** see ADR-034/012.
+- **Irreversible redaction (`[REDACTED]`):** simpler, but answers lose meaning and the client cannot get its data back. Rejected.
+- **NER model for names and addresses:** accurate but heavy, slow and a new dependency. Rejected for now.
+- **Buffer whole streams to restore:** destroys TTFT. Rejected for the rolling buffer.
+- **Skip detection when masking is off:** the cache could then store and share raw-PII prompts' answers semantically. Rejected.
+- **Block responses that leak PII:** could break legitimate echoes; log-only for now.
+### Consequences
+Over-masking is possible (a Luhn-valid number, a 10-digit number starting 6–9). Names and addresses are not detected. A model that rewrites or drops a placeholder leaves it unrestored.
+### Revisit when
+Customers need names/addresses (NER), or leak counts in logs justify enforcement.
+
+## ADR-037: Injection scoring: weighted heuristics, LLM classifier deferred
+- Status: Accepted · Date: 2026-12-29
+### Context
+OWASP LLM01 prompt injection needs a cheap gate on the request path. An LLM classifier would add an upstream call, cost and latency to every request.
+### Decision
+- **Scorer** (`scoreInjection`): scans the text of every message except `system`/`developer` (user, assistant and tool text, because indirect injection arrives through pasted documents and tool output). The text is normalised (NFKC, lowercase, invisible/bidi characters stripped and counted, simple leetspeak map, spelled-out letters joined, whitespace collapsed), then tested against a table of weighted rules: instruction override (English and six other languages), prompt exfiltration, persona/DAN/mode hijack, removed limits, forged delimiters and role lines, encoded payloads, decode-and-execute, invisible-character smuggling, notes addressed to the AI, exfiltration targets, safety disable. Matching rules combine as `1 − Π(1 − w)`, so several weak signals can cross the threshold while one weak signal cannot.
+- **Threshold 0.8** (`INJECTION_THRESHOLD`), action `block` (400 `policy_violation`, usage row `rejected`) or `log` (`INJECTION_ACTION`). Only the score and rule ids are logged, never prompt text. The score is computed on the raw prompt, since masking cannot hide an attack phrase.
+- **Measured on the in-repo corpus** (47 attacks, 47 benign near-misses): **89.4% detection (42/47)** and **2.1% false positives (1/47)**; the test asserts at least 85% and at most 5%. Known misses: mild jailbreaks, "sudo mode", a forged `System:` line (single weak rules fall below 0.8).
+- **Linear-time regexes:** no nested quantifiers, bounded gaps, input capped at 256 KiB; scoring stays under 1 ms for 4 KB.
+- **The LLM classifier is deferred** (the cut line in AGENTS.md). The scorer is a pure function behind one call site, so a classifier can be added for the grey zone.
+### Alternatives
+- **LLM classifier on every request:** better recall, but an extra paid call and 100s of ms. Deferred.
+- **Block on any single match:** a 0.4-weight persona phrase would block benign roleplay prompts. Rejected for weighted combination.
+- **Library or hosted guard service:** a new dependency or third party sees prompts. Rejected.
+- **Scoring system prompts:** the tenant's own prompt is trusted. Skipped.
+### Consequences
+Heuristics are evadable; the numbers are on a corpus written alongside the rules (optimistic). A 2.1% false-positive rate means some benign prompts are blocked; `INJECTION_ACTION=log` is the escape hatch.
+### Revisit when
+A real attack or false positive shows a gap, or the classifier is built.
+
+## ADR-038: `response_format` validation with an interpreting JSON Schema validator
+- Status: Accepted · Date: 2026-12-29
+### Context
+Clients using `response_format` expect valid JSON. Providers sometimes return text that does not match, and the schema is untrusted tenant input.
+### Decision
+- **Library `@cfworker/json-schema`** (draft 2020-12): it **interprets** the schema. **Ajv was rejected** because it compiles schemas into generated JavaScript, which executes untrusted schema-derived code in the gateway.
+- **Scope:** non-stream responses only. `json_object` must parse to a JSON object; `json_schema` is parsed and validated; `text` or absent is skipped.
+- **Violation:** `502` `api_error` / `response_format_violation`. **Tokens are still billed** (the provider did the work) and the usage row records the failure; nothing is cached.
+- **Skipped, not failed:** schemas over 64 KiB, invalid or malformed schemas (checked against a small meta-schema, because the library ships none), unresolved `$ref`s, refusals and tool calls. A bad tenant schema must not turn good output into a 502. Compiled validators sit in a 100-entry LRU keyed by the schema's SHA-256.
+- **No repair or retry.**
+- **Validated before store and on hit:** a response that fails is never stored, and a cached entry is served only if it still satisfies this request's `response_format` (otherwise it counts as a miss), judged on the restored text.
+### Alternatives
+- **Ajv:** faster and complete, but code generation on untrusted input. Rejected.
+- **Repair or retry on violation:** hides provider bugs and doubles cost. Rejected.
+- **Validate streams:** needs buffering the whole answer, defeating streaming. Not done.
+- **Return the invalid output with a warning header:** the client then needs its own validation. Rejected; a clear 502 is honest.
+- **Reject invalid schemas with 400:** the provider may support keywords this validator does not. Skipped instead.
+### Consequences
+The gateway bills a failed answer; clients get a deterministic error code to retry on.
+### Revisit when
+Providers gain reliable native structured output, or streams need validation.
+
+## ADR-039: Cache failure policy: every cache error is a miss
+- Status: Accepted · Date: 2026-12-29 · Refines ADR-009
+### Context
+Caches are optimisations. They must never fail a request, add unbounded latency, or outlive shutdown.
+### Decision
+- Any Redis error, invalid stored JSON or schema-invalid entry is a miss (`ExactCache` never throws). Any Postgres error, embedder error or timeout is logged and treated as a miss; the request goes upstream. A pgvector lookup that exceeds 100 ms is abandoned (and its connection discarded).
+- The exact cache is skipped while Redis is absent or degraded (ADR-009); the semantic cache needs Postgres and an embedder, otherwise it is off.
+- Stores and hit counters are fire-and-forget and never block the response. The cache stage tracks in-flight stores, refuses new ones after `close()`, and shutdown **drains** them for a capped time.
+- Every chat response carries `x-gatekeeper-cache`: `hit`, `semantic`, `miss` (consulted, not found) or `bypass` (not consulted), including error responses after admission.
+### Alternatives
+- **Fail the request when the cache is down:** turns an optimisation into an outage. Rejected.
+- **Retry cache calls:** adds latency for a saving. Rejected.
+- **Await stores for durability:** adds latency to every miss. Rejected; a lost store is only a future miss.
+### Consequences
+Cache outages are visible only in logs and the cache header. Stores in flight at a hard kill are lost.
+### Revisit when
+A metric for cache errors is added to the dashboard.
+
+## ADR-040: A cache hit costs $0 but still consumes a rate-limit token
+- Status: Accepted · Date: 2026-12-29 · Refines ADR-033
+### Context
+Admission (rate limit plus budget reserve) runs before the cache lookup, because the pipeline is auth → limits → guardrails → cache.
+### Decision
+A hit (and a policy block) goes through the normal usage emit, so the budget reservation is **reconciled to 0** and the usage row has `cost_micros = 0`, `attempts = 0`, `cache = hit|semantic`, tokens equal to the entry's original counts and provider/model from the entry. The request still **consumes one rate-limit token**: the limit protects the gateway as well as providers. "$ saved" is the token counts of cache rows at the model price.
+### Alternatives
+- **Look up the cache before admission:** hits would be free of limits and budget, but a flood of cacheable requests could still load Redis/Postgres unmetered, and the reserve would need a second path. Rejected.
+- **Refund the token on a hit:** extra Lua script and complexity for little benefit. Rejected.
+### Consequences
+A tenant at its rate limit cannot read from the cache either. A tenant out of budget is refused even for cacheable requests, since the reserve is checked first.
+### Revisit when
+Product wants "free" cache reads that bypass limits.
+
+## ADR-041: Semantic cache threshold 0.92 and embed timeout 1000 ms, from measurement
+- Status: Accepted · Date: 2026-12-29 · Supersedes the 0.95 threshold and the 80 ms embed timeout in ADR-011 and ADR-035
+### Context
+The paraphrase eval ran with `gemini-embedding-001` at 768 dims on 100 items (100 bases, 100 paraphrases, 100 "near but different" negatives = 200 queries); full sweep in `packages/semcache/eval/results/gemini-embedding-001.json`.
+
+| Threshold | Paraphrase hit rate | Wrong-hit rate | Negative false-hit rate |
+|---|---|---|---|
+| 0.90 | 21% (22 hits) | 4.5% (1 wrong) | 1% |
+| 0.92 | 11% | 0% | 0% |
+| 0.95 | 4% | 0% | 0% |
+| 0.98 | 1% | 0% | 0% |
+
+The one wrong hit (at 0.90): "…5% annual **simple** interest?" matched the base "…5% annual **compound** interest?" at similarity 0.9197. Embedding latency, a single call from the owner's laptop in India: p50 440 ms, p95 859 ms over 10 calls (not measured from Render, which is likely faster). The Gemini OpenAI-compatible endpoint omits `data[].index`, so the eval client keeps response order.
+### Decision
+`SEMCACHE_THRESHOLD` defaults to **0.92** and `SEMCACHE_EMBED_TIMEOUT_MS` to **1000**. The lookup deadline stays 100 ms.
+### Alternatives
+- **Keep 0.95 and 80 ms:** 4% hit rate and an embed call that almost always times out, so the cache is effectively off. Rejected.
+- **0.90:** 21% hit rate but a real wrong hit (simple vs compound interest). Rejected.
+- **Turn the semantic cache off in production:** loses all semantic savings. Rejected.
+- **Native Gemini embed API with `task_type=SEMANTIC_SIMILARITY`:** might raise similarity for true paraphrases. Not done: it needs a native adapter and the OpenAI-compatible endpoint doesn't expose it. A future option.
+### Consequences
+An eligible miss can add up to about 1 s (the embed timeout) before the provider call, in exchange for skipping the whole LLM call on a hit. The gateway-overhead metric now includes embed time on eligible misses, so report it separately. The 0% wrong-hit rate at 0.92 comes from a small 100-item set and is not a guarantee. The latency was measured from India, not Render.
+### Revisit when
+Latency is measured from Render; the dataset grows; a different embedding model is used.

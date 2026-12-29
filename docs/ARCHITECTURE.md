@@ -31,12 +31,12 @@ Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages
 
 1. **Auth** — hash the bearer key, look it up in an in-process LRU (30 s TTL), fall back to Postgres. `401` on failure.
 2. **Limits** *(implemented, [ADR-033](DESIGN_DECISIONS.md))* — one Redis Lua script (`admit.lua`): token-bucket refill/check/decrement **and** budget reservation, using Redis `TIME`, validate-then-write so a denial changes nothing. `429` (`rate_limit_exceeded` or `budget_exceeded`) with `retry-after` and `x-ratelimit-*`. The reserve is the max cost over all route candidates. Without Redis, a per-replica local bucket takes over.
-3. **Input guardrails** — mask PII/secrets with placeholders; injection score; `400` above threshold. *(Week 3)*
-4. **Cache** — exact (Redis) then semantic (pgvector) if eligible. Hit → respond at $0 (SSE replay if streaming). *(Week 3)*
+3. **Input guardrails** *(implemented, [ADR-036](DESIGN_DECISIONS.md), [ADR-037](DESIGN_DECISIONS.md))* — mask PII/secrets with per-request placeholders (detection always runs, even with `PII_MASKING=off`), then score injection on the raw prompt; `400 policy_violation` at or above `INJECTION_THRESHOLD` when `INJECTION_ACTION=block`. Runs after admission, so a blocked request holds no reservation.
+4. **Cache** *(implemented, [ADR-034](DESIGN_DECISIONS.md), [ADR-035](DESIGN_DECISIONS.md), [ADR-039](DESIGN_DECISIONS.md))* — exact (Redis; key from the **raw** request, tenant, resolved model and masking mode) then semantic (pgvector; embed ≤ 1000 ms, lookup ≤ 100 ms) if eligible. Hit → respond at $0 (JSON, or SSE replay if streaming); header `x-gatekeeper-cache: hit|semantic`. Any cache error is a miss ([ADR-039](DESIGN_DECISIONS.md)). A hit still consumes a rate-limit token ([ADR-040](DESIGN_DECISIONS.md)).
 5. **Route** *(implemented, [ADR-031](DESIGN_DECISIONS.md))* — plan → allowed tiers; alias (`gk/cheap`, `gk/fast`, `gk/smart`) or explicit model → ordered candidate list (max 4) filtered by capability, tier and plan. Explicit models get same-tier substitutes on other providers unless `x-gatekeeper-fallback: off`.
 6. **Provider** *(implemented, [ADR-030](DESIGN_DECISIONS.md))* — per candidate: up to 3 calls with full-jitter backoff inside a 60 s start deadline; each call takes a fresh breaker permit; a retryable or fallback-eligible failure moves on. For streams the attempt includes reading to the first client-visible event, so **no fallback after the first byte is sent** and role-only chunks don't count as output.
-7. **Output guardrails** — restore placeholders (rolling buffer for streams), re-check leaks, validate `response_format` (non-stream). *(Week 3)*
-8. **After response (off the hot path)** — reconcile budget *(implemented: order-independent settlement from the usage emit)*, write cache entry, enqueue usage row, end span.
+7. **Output guardrails** *(implemented)* — restore placeholders (per-field stream restorers holding back only a possible partial placeholder; JSON-safe restore for structured output), warn-log PII the session did not issue, validate `response_format` on non-stream responses (`502 response_format_violation`, [ADR-038](DESIGN_DECISIONS.md)).
+8. **After response (off the hot path)** — reconcile budget *(implemented: order-independent settlement from the usage emit)*, write cache entries (background; only `stop`, single-choice, no tools, no raw PII, valid `response_format`), enqueue usage row, end span.
 
 ## 3. Components
 | Component | Responsible for | Not responsible for |
@@ -47,12 +47,12 @@ Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages
 | `packages/sse-proxy` | Robust SSE parsing (split lines, UTF-8 boundaries), backpressure, two-way abort, "first byte sent" flag | OpenAI/Anthropic semantics |
 | `packages/providers` | Adapter interface (`chat`, `embeddings`), OpenAI-compatible client and Anthropic translation ([ADR-029](DESIGN_DECISIONS.md)), typed `UpstreamError`, `withRetries`, per-provider `CircuitBreaker` | Limits, caching, accounting, choosing candidates |
 | `packages/ratelimit` | Lua scripts (`admit`, `reconcile`, sliding window), typed Redis wrapper, `LocalBucket` (same fixed-point maths) | HTTP |
-| `packages/semcache` | Cache-key canonicalisation, eligibility, exact store, pgvector store/query | Choosing the embedding provider (injected) |
+| `packages/semcache` | Cache-key canonicalisation, eligibility, cache entries and replay builders, `ExactCache` (Redis), `SemanticCache` (pgvector) | Choosing the embedding provider (injected) |
 | `packages/pii-scrub` | Detectors, reversible placeholders, streaming restorer | Injection scoring |
 | Redis | Buckets, monthly spend counters, exact cache | Source of truth for money |
 | Postgres | Tenants, keys, prices, usage, semantic cache | Hot-path counters |
 
-The gateway wires these in `apps/gateway`: `plans.ts` / `models.ts` / `routing.ts` / `latency.ts` (routing policy and per-replica EWMA), `routes/upstream.ts` (`runCandidates`: retries, breaker permits, fallback loop), `routes/chat-attempt.ts` (one attempt incl. the pre-commit stream), `routes/admission.ts` and `limits/limits.ts` (Redis, local and degraded limiter).
+The gateway wires these in `apps/gateway`: `plans.ts` / `models.ts` / `routing.ts` / `latency.ts` (routing policy and per-replica EWMA), `routes/upstream.ts` (`runCandidates`: retries, breaker permits, fallback loop), `routes/chat-attempt.ts` (one attempt incl. the pre-commit stream), `routes/admission.ts` and `limits/limits.ts` (Redis, local and degraded limiter), `guardrails/` (`input.ts` PII mask + injection, `injection.ts`, `output.ts` restore and stream rewriter, `response-format.ts`, `cache-gate.ts` what may be stored or served), `cache/` (`stage.ts` the cache stage, `setup.ts` wiring and daily purge, `embedder.ts`) and `routes/chat-replay.ts` (JSON/SSE replay of a hit).
 
 Packages never import from `apps/`.
 
@@ -69,6 +69,9 @@ sequenceDiagram
   G->>R: EVALSHA limit + reserve
   G->>G: mask PII · injection score
   G->>R: GET exact cache
+  opt exact miss, eligible
+    G->>DB: embed (≤ 1000 ms) + pgvector lookup (≤ 100 ms)
+  end
   alt hit
     G-->>C: replay SSE + [DONE]
   else miss
@@ -89,11 +92,11 @@ Headers such as `x-gatekeeper-provider` are sent with the first byte, which is s
 ## 5. Degraded modes
 | Dependency down | Behaviour |
 |---|---|
-| Redis | **Hybrid** ([ADR-009](DESIGN_DECISIONS.md#adr-009-hybrid-behaviour-when-redis-is-down), details in [ADR-033](DESIGN_DECISIONS.md)): per-replica in-memory bucket at `rpm / replicas` and `burst / replicas`; budget from last-known spend (Postgres baseline) + local in-flight; warn; reconcile deltas queued (10,000, coalesced) and **drained before the replica goes healthy again**. `/readyz` shows `redis: ok\|degraded\|disabled` but never fails. With no `REDIS_URL` the same local limiter runs permanently. Caches arrive in Week 3 and will be skipped. |
-| Postgres | Auth LRU keeps serving known keys; usage queue buffers (bounded) then drops oldest with a metric; `/readyz` fails at boot only. |
+| Redis | **Hybrid** ([ADR-009](DESIGN_DECISIONS.md#adr-009-hybrid-behaviour-when-redis-is-down), details in [ADR-033](DESIGN_DECISIONS.md)): per-replica in-memory bucket at `rpm / replicas` and `burst / replicas`; budget from last-known spend (Postgres baseline) + local in-flight; warn; reconcile deltas queued (10,000, coalesced) and **drained before the replica goes healthy again**. `/readyz` shows `redis: ok\|degraded\|disabled` but never fails. With no `REDIS_URL` the same local limiter runs permanently. The exact cache is skipped while Redis is absent or degraded. |
+| Postgres | Auth LRU keeps serving known keys; usage queue buffers (bounded) then drops oldest with a metric; `/readyz` fails at boot only. The semantic cache is off without a pool; a failed or slow (> 100 ms) lookup is a miss. |
 | One provider | Its breaker opens (5 failures in 30 s; probe after 15 s); traffic goes to fallback candidates. |
 | All providers | Fast `503 all_providers_unavailable` while breakers are open. |
-| Embedding API | 80 ms timeout → skip semantic lookup. |
+| Embedding API | 1000 ms timeout → skip the semantic lookup (ADR-041; the store retries the embed in the background, 2 s). No embedding model configured → semantic cache off. |
 
 ## 6. Cross-cutting concerns
 **Scalability:** scale on concurrent connections (SSE is long-lived), with a per-key concurrent-stream cap. Redis is the shared hot spot (one Lua call + one GET per request). Usage dashboards read rollups before raw partitions.
@@ -110,7 +113,7 @@ One Render free web service (`render.yaml`, region virginia, Docker, final Docke
 
 **Money:** missing `max_tokens` (plan default is reserved **and** sent upstream) · budget crossed while in flight (allowed; next request blocked) · Redis counter lost (rebuild from `SUM(usage)` with `SET NX`) · unknown model price (fail at boot) · reservation in one month, reconcile in the next (use the reserved month).
 
-**Cache:** stampede on identical misses (optional singleflight) · PII present (exact key from raw prompt, masked response stored, no semantic) · non-deterministic params bypass · stream hit replayed with a $0 usage chunk.
+**Cache:** stampede on identical misses (no singleflight, see LIMITATIONS) · PII present (exact key from raw prompt, masked response stored, no semantic; a response containing raw PII is never stored) · missing or high temperature, tools, `logprobs`, `n` > 1 and `no-store` bypass · only `finish_reason: stop`, single-choice answers are stored · a cached answer that no longer satisfies the request's `response_format` is a miss · stream hit replayed as one content chunk with a usage chunk only if the client asked for it · stores are background jobs drained at shutdown.
 
 **Providers:** unsupported params stripped per capability table · `400` never retried or failed over · `Retry-After` beyond deadline → next candidate · all breakers open → fast `503` · fallback model has a smaller context window → capability check.
 

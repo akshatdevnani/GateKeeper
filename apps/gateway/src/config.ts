@@ -98,6 +98,17 @@ const configSchema = z.object({
   REDIS_URL: z.url({ protocol: /^rediss?$/, hostname: z.regexes.hostname }).optional(),
   REDIS_COMMAND_TIMEOUT_MS: timerMs(100),
   GATEWAY_REPLICAS: z.coerce.number().int().min(1).max(1000).default(1),
+  CACHE_EXACT_TTL_S: z.coerce.number().int().min(1).max(31_536_000).default(86_400),
+  CACHE_MAX_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
+  CACHE_MAX_ENTRY_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(65_536),
+  SEMCACHE_EMBEDDING_MODEL: z.string().min(1).optional(),
+  SEMCACHE_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.92),
+  SEMCACHE_EMBED_TIMEOUT_MS: timerMs(1000),
+  SEMCACHE_LOOKUP_TIMEOUT_MS: timerMs(100),
+  SEMCACHE_TTL_S: z.coerce.number().int().min(1).max(31_536_000).default(604_800),
+  PII_MASKING: z.enum(['on', 'off']).default('on'),
+  INJECTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.8),
+  INJECTION_ACTION: z.enum(['block', 'log']).default('block'),
 });
 
 export interface ProviderSettings {
@@ -149,6 +160,22 @@ export interface Config extends DatabaseConfig {
   readonly redisCommandTimeoutMs: number;
   /** Expected replica count; the degraded local bucket gets rpm / replicas. */
   readonly gatewayReplicas: number;
+  readonly cacheExactTtlS: number;
+  /** Highest request temperature whose response may be cached. */
+  readonly cacheMaxTemperature: number;
+  readonly cacheMaxEntryBytes: number;
+  /**
+   * Public id of the embedding model for the semantic cache; undefined = the default
+   * (`gemini/gemini-embedding-001`) when the catalogue has it, otherwise semantic cache off.
+   */
+  readonly semcacheEmbeddingModel: string | undefined;
+  readonly semcacheThreshold: number;
+  readonly semcacheEmbedTimeoutMs: number;
+  readonly semcacheLookupTimeoutMs: number;
+  readonly semcacheTtlS: number;
+  readonly piiMasking: boolean;
+  readonly injectionThreshold: number;
+  readonly injectionAction: 'block' | 'log';
 }
 
 export class ConfigError extends Error {
@@ -284,5 +311,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     redisUrl: e.REDIS_URL,
     redisCommandTimeoutMs: e.REDIS_COMMAND_TIMEOUT_MS,
     gatewayReplicas: e.GATEWAY_REPLICAS,
+    cacheExactTtlS: e.CACHE_EXACT_TTL_S,
+    cacheMaxTemperature: e.CACHE_MAX_TEMPERATURE,
+    cacheMaxEntryBytes: e.CACHE_MAX_ENTRY_BYTES,
+    semcacheEmbeddingModel: e.SEMCACHE_EMBEDDING_MODEL,
+    semcacheThreshold: e.SEMCACHE_THRESHOLD,
+    semcacheEmbedTimeoutMs: e.SEMCACHE_EMBED_TIMEOUT_MS,
+    semcacheLookupTimeoutMs: e.SEMCACHE_LOOKUP_TIMEOUT_MS,
+    semcacheTtlS: e.SEMCACHE_TTL_S,
+    piiMasking: e.PII_MASKING === 'on',
+    injectionThreshold: e.INJECTION_THRESHOLD,
+    injectionAction: e.INJECTION_ACTION,
   });
 }

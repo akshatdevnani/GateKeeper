@@ -58,6 +58,8 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Zero-key demo: the semantic cache embeds with the mock provider unless you choose another model.
+      SEMCACHE_EMBEDDING_MODEL: ${SEMCACHE_EMBEDDING_MODEL:-mock/mock-embed}
     ports:
       - '127.0.0.1:${GK_GATEWAY_PORT:-8080}:8080'
     depends_on:

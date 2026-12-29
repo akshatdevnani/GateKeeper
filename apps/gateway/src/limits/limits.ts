@@ -79,6 +79,8 @@ export interface Limits {
   /** Settles a reservation against the real cost. Never throws; completion is awaited by `close`. */
   settle(reservation: Reservation, actualMicros: bigint): void;
   state(): RedisState;
+  /** The Redis connection shared with the exact cache; undefined when REDIS_URL is not set. */
+  readonly redis: Redis | undefined;
   /** Connects (bounded wait). Never rejects. */
   ready(): Promise<void>;
   /** Waits for in-flight settlements, then closes Redis. */
@@ -505,6 +507,7 @@ export function createLimits(opts: LimitsOptions): Limits {
   timer?.unref();
 
   return {
+    redis,
     async admit(input) {
       const month = monthOf(input.at);
       if (canTryRedis()) {

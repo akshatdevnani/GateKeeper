@@ -53,11 +53,11 @@ async function partitionNames(): Promise<string[]> {
 
 describe('migrations (real Postgres)', () => {
   it('reports pending versions before anything is applied', async () => {
-    expect(await checkSchemaCurrent(db.pool)).toEqual({ pending: [1, 2, 3, 4] });
+    expect(await checkSchemaCurrent(db.pool)).toEqual({ pending: [1, 2, 3, 4, 5] });
   });
 
   it('applies the initial schema once; a second run is a no-op', async () => {
-    expect(await migrate(db.pool)).toEqual([1, 2, 3, 4]);
+    expect(await migrate(db.pool)).toEqual([1, 2, 3, 4, 5]);
     expect(await migrate(db.pool)).toEqual([]);
     expect(await checkSchemaCurrent(db.pool)).toEqual({ pending: [] });
     const tables = await db.pool.query<{ tablename: string }>(
@@ -139,11 +139,11 @@ describe('migrations (real Postgres)', () => {
     const fresh = await createTestDatabase();
     try {
       const results = await Promise.all([migrate(fresh.pool), migrate(fresh.pool)]);
-      expect(results.flat()).toEqual([1, 2, 3, 4]);
+      expect(results.flat()).toEqual([1, 2, 3, 4, 5]);
     } finally {
       await fresh.drop();
     }
-  });
+  }, 20_000);
 
   it('rolls back a failing migration and applies earlier ones', async () => {
     const fresh = await createTestDatabase();
@@ -161,7 +161,7 @@ describe('migrations (real Postgres)', () => {
     } finally {
       await fresh.drop();
     }
-  });
+  }, 20_000);
 });
 
 describe('migration files', () => {

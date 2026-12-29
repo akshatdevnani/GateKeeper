@@ -242,7 +242,7 @@ describe('usage rows end to end', () => {
       cached_input_tokens: null,
       usage_estimated: false,
       status: 200,
-      cache: null,
+      cache: 'bypass',
       fallback: false,
       attempts: 1,
       client_aborted: false,
@@ -609,6 +609,7 @@ describe('review fixes', () => {
       error_code: null,
       attempts: 1,
       fallback: false,
+      cache: null,
     });
     const exact = record(1);
     const clamped = record(2);

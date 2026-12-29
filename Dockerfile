@@ -15,7 +15,9 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/gateway/package.json apps/gateway/package.json
 COPY apps/mock-provider/package.json apps/mock-provider/package.json
 COPY packages/providers/package.json packages/providers/package.json
+COPY packages/pii-scrub/package.json packages/pii-scrub/package.json
 COPY packages/ratelimit/package.json packages/ratelimit/package.json
+COPY packages/semcache/package.json packages/semcache/package.json
 COPY packages/sse-proxy/package.json packages/sse-proxy/package.json
 COPY tests/compat/package.json tests/compat/package.json
 COPY tests/system/package.json tests/system/package.json
@@ -25,7 +27,9 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --prod --filter "@gatekeeper/gateway..."
 COPY apps/gateway apps/gateway
 COPY packages/providers packages/providers
+COPY packages/pii-scrub packages/pii-scrub
 COPY packages/ratelimit packages/ratelimit
+COPY packages/semcache packages/semcache
 COPY packages/sse-proxy packages/sse-proxy
 # migrate.ts resolves ../../../../db/migrations from apps/gateway/src/db
 COPY db/migrations db/migrations

@@ -30,10 +30,17 @@ import type { LatencyTracker } from '../latency.ts';
 import { resolveMaxTokens } from '../plans.ts';
 import type { PriceBook } from '../pricing/prices.ts';
 import { needsOf, planRoute } from '../routing.ts';
-import type { ChatOutcome } from '../usage.ts';
+import type { ChatOutcome, CacheStatus } from '../usage.ts';
 import { charsToTokens, deltaChars, estimateInputTokens } from '../usage/estimate.ts';
 import type { InflightTracker } from '../usage/inflight.ts';
 import type { UsageWriter } from '../usage/writer.ts';
+import { BYPASS_CONTEXT } from '../cache/stage.ts';
+import type { CacheHit, CacheStage } from '../cache/stage.ts';
+import { entryStorable, hitUsable, wantsJson } from '../guardrails/cache-gate.ts';
+import { applyInputGuardrails } from '../guardrails/input.ts';
+import { createStreamRewriter, leakCounts, restoreCompletion } from '../guardrails/output.ts';
+import { validateResponseFormat } from '../guardrails/response-format.ts';
+import { createStreamAccumulator, entryFromCompletion } from '@gatekeeper/semcache';
 import { admit } from './admission.ts';
 import {
   NO_TOKENS,
@@ -45,6 +52,7 @@ import {
   tokensFrom,
 } from './chat-attempt.ts';
 import type { ChatPayload, OpenedStream, Tokens } from './chat-attempt.ts';
+import { completionBody, newReplayContext, restoreEntry, sendStreamReplay } from './chat-replay.ts';
 import {
   allProvidersUnavailable,
   firstIssue,
@@ -76,6 +84,8 @@ export interface ChatRouteOptions {
   prices?: Pick<PriceBook, 'lookup'> | undefined;
   /** Lets shutdown wait for requests that have not queued their usage row yet. */
   inflight?: InflightTracker | undefined;
+  /** Cache stage (exact + semantic); omitted = every request bypasses the cache. */
+  cache?: CacheStage | undefined;
   /** Test hook: extra headers for the upstream request. Never a client passthrough. */
   upstreamHeaders?: ((clientHeaders: IncomingHttpHeaders) => Record<string, string>) | undefined;
 }
@@ -133,6 +143,9 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
       // generated, so only then is an estimate honest (a role-only chunk is not output).
       let outputObserved = false;
       let outputChars = 0;
+      let cacheStatus: CacheStatus | null = null;
+      // Set when the answer came from the cache: usage names the entry's provider/model.
+      let cachedHit: CacheHit | undefined;
 
       const finish = (): void => {
         if (scope.recorded) return;
@@ -147,11 +160,14 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             output = charsToTokens(outputChars);
             estimated = true;
           }
+          const entry = cachedHit?.entry;
           // SECTION C HOOK (reconcile): `emit` records usage once and calls `onUsageRecorded`.
           emit(request, scope, {
-            provider: attributed?.provider.id ?? null,
-            model: attributed?.publicId ?? null,
-            upstream_model: attributed?.upstreamModel ?? null,
+            provider: entry?.provider ?? attributed?.provider.id ?? null,
+            model: entry?.public_model ?? attributed?.publicId ?? null,
+            upstream_model: entry
+              ? entry.public_model.slice(entry.provider.length + 1)
+              : (attributed?.upstreamModel ?? null),
             route,
             stream,
             status: outcome,
@@ -169,6 +185,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             error_code: errorCode,
             attempts,
             fallback,
+            cache: cacheStatus,
           });
         } catch (err) {
           log.error({ err }, 'failed to record usage');
@@ -248,9 +265,105 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         if (abort.signal.aborted) {
           throw failWith(new UpstreamError('aborted', 'Client disconnected during admission'));
         }
+        // Set now so the policy block and response_format errors carry them too; the cache stage
+        // overwrites the cache header once it has decided.
+        void reply.headers(rateHeaders).header('x-gatekeeper-cache', 'bypass');
 
         const clientWantsUsage = body.stream_options?.include_usage === true;
         const upstreamHeaders = opts.upstreamHeaders?.(request.headers);
+
+        // Input guardrails: PII is masked for the provider, injection is scored on the raw prompt.
+        // The cache keys and the budget reservation stay on the raw body (`base`).
+        const guard = applyInputGuardrails(body.messages, {
+          piiMasking: config.piiMasking,
+          injectionThreshold: config.injectionThreshold,
+          injectionAction: config.injectionAction,
+        });
+        const { session } = guard;
+        if (guard.injection.rules.length > 0) {
+          log.warn(
+            { score: guard.injection.score, rules: guard.injection.rules, blocked: guard.blocked },
+            'prompt injection signals',
+          );
+        }
+        if (guard.blocked) {
+          throw reject(
+            new ApiError(400, 'The request was blocked by a content policy.', {
+              type: 'invalid_request_error',
+              code: 'policy_violation',
+              param: null,
+              expose: true,
+            }),
+          );
+        }
+        const upstreamBase = { ...base, messages: guard.messages };
+        const responseFormat = body['response_format'];
+        const json = wantsJson(responseFormat);
+
+        // Cache stage: exact, then semantic. A cache problem is never a request problem.
+        const cacheCtx = opts.cache
+          ? await opts.cache.begin({
+              tenantId: auth.tenantId,
+              lookupModel: candidates[0]?.publicId ?? body.model,
+              body: base,
+              noStore: request.headers['x-gatekeeper-cache'] === 'no-store',
+              tenantExact: auth.cacheExact,
+              tenantSemantic: auth.cacheSemantic,
+              piiDetected: guard.piiDetected,
+              masking: config.piiMasking,
+            })
+          : BYPASS_CONTEXT;
+        // A stored answer that no longer satisfies this request's response_format is a miss.
+        const hit =
+          cacheCtx.hit && hitUsable(cacheCtx.hit.entry, session, responseFormat)
+            ? cacheCtx.hit
+            : undefined;
+        const status: CacheStatus = hit ? hit.kind : cacheCtx.hit ? 'miss' : cacheCtx.status;
+        cacheStatus = status;
+        void reply.header('x-gatekeeper-cache', status);
+        if (abort.signal.aborted) {
+          throw failWith(new UpstreamError('aborted', 'Client disconnected during cache lookup'));
+        }
+
+        if (hit) {
+          const { entry } = hit;
+          cachedHit = hit;
+          tokens = {
+            input: entry.usage.prompt_tokens,
+            output: entry.usage.completion_tokens,
+            cached: null,
+          };
+          const replay = newReplayContext();
+          const shown = restoreEntry(entry, session, json);
+          const hitHeaders = {
+            ...rateHeaders,
+            'x-gatekeeper-provider': entry.provider,
+            'x-gatekeeper-model': entry.public_model,
+            'x-gatekeeper-cache': status,
+          };
+          if (stream !== true) {
+            return reply
+              .headers(hitHeaders)
+              .type('application/json; charset=utf-8')
+              .send(completionBody(shown, replay));
+          }
+          try {
+            await sendStreamReplay(
+              reply,
+              { 'x-request-id': request.id, ...hitHeaders },
+              shown,
+              replay,
+              clientWantsUsage,
+              timer,
+            );
+          } catch (err) {
+            if (!(err instanceof SseClosedError)) throw err;
+            abort.abort();
+            outcome = 'client_aborted';
+            errorCode = 'client_closed_request';
+          }
+          return reply;
+        }
 
         upstreamCalled = true;
         const result = await timer.upstream(() =>
@@ -271,7 +384,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             (model, signal) =>
               attemptChat(
                 model,
-                buildUpstreamBody(base, model, stream === true),
+                buildUpstreamBody(upstreamBase, model, stream === true),
                 {
                   stream: stream === true,
                   clientWantsUsage,
@@ -304,12 +417,41 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
 
         if (served.kind === 'json') {
           tokens = tokensFrom(served.json['usage']);
+          const restored = restoreCompletion(served.json, session, json);
+          const leaks = leakCounts(restored, session);
+          if (Object.keys(leaks).length > 0) {
+            log.warn({ leaks }, 'possible PII in the model output');
+          }
+          const format = validateResponseFormat(responseFormat, restored);
+          if (!format.ok) {
+            log.warn({ reason: format.reason }, 'response violates response_format');
+            outcome = 'upstream_error';
+            throw new ApiError(
+              502,
+              'The model response did not match the requested response_format.',
+              {
+                type: 'api_error',
+                code: 'response_format_violation',
+                param: null,
+                expose: true,
+              },
+            );
+          }
+          if (cacheCtx.storable) {
+            const entry = entryFromCompletion(served.json, {
+              provider,
+              publicModel: model.publicId,
+            });
+            if (entry && entryStorable(entry, session, responseFormat)) {
+              cacheCtx.store(model.publicId, entry);
+            }
+          }
           return reply
             .headers(rateHeaders)
             .header('x-gatekeeper-provider', provider)
             .header('x-gatekeeper-model', model.publicId)
             .type('application/json; charset=utf-8')
-            .send(served.text);
+            .send(session.isEmpty ? served.text : JSON.stringify(restored));
         }
 
         // Streaming from here on: the first client-visible event is already in `pending`.
@@ -319,6 +461,17 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         let finished = false;
         const out = reply.raw;
         let lastUsage: unknown;
+        // With no placeholders issued the upstream bytes are forwarded untouched (no re-serialising).
+        const rewriter = session.isEmpty ? undefined : createStreamRewriter(session);
+        const accumulator = cacheCtx.storable ? createStreamAccumulator() : undefined;
+        let accumulatedChars = 0;
+        let accumulating = accumulator !== undefined;
+        const accumulate = (chunk: unknown, chars: number): void => {
+          if (!accumulator || !accumulating) return;
+          accumulatedChars += chars;
+          if (accumulatedChars > config.cacheMaxEntryBytes) accumulating = false;
+          else accumulator.push(chunk);
+        };
 
         const ensureWriter = (): SseWriter => {
           if (!writer) {
@@ -332,6 +485,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
               ...rateHeaders,
               'x-gatekeeper-provider': provider,
               'x-gatekeeper-model': model.publicId,
+              'x-gatekeeper-cache': status,
             });
             writer = createSseWriter(out);
             streamCommitted = true;
@@ -349,6 +503,9 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             return;
           }
           if (event.data === '[DONE]') {
+            if (rewriter) {
+              for (const rest of rewriter.flush()) await send(formatData(rest));
+            }
             await send(event.raw);
             finished = true;
             return;
@@ -368,6 +525,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
           }
           if (classified.type === 'usage_only') {
             lastUsage = classified.usage;
+            accumulate({ choices: [], usage: classified.usage }, event.data.length);
             if (!clientWantsUsage) return;
             await send(event.raw);
             return;
@@ -379,7 +537,12 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             outputObserved = true;
           }
           outputChars += deltaChars(classified.json);
-          await send(event.raw);
+          accumulate(classified.json, event.data.length);
+          if (rewriter) {
+            for (const piece of rewriter.rewrite(classified.json)) await send(formatData(piece));
+          } else {
+            await send(event.raw);
+          }
         };
 
         try {
@@ -410,6 +573,12 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             );
           }
           if (tokens.input === null && tokens.output === null) tokens = tokensFrom(lastUsage);
+          if (accumulator && accumulating && outcome === 'ok' && !abort.signal.aborted) {
+            const entry = accumulator.toEntry({ provider, publicModel: model.publicId });
+            if (entry && entryStorable(entry, session, responseFormat)) {
+              cacheCtx.store(model.publicId, entry);
+            }
+          }
           writer?.end();
           return reply;
         } catch (err) {

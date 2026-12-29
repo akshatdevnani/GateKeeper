@@ -8,8 +8,11 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
+    "@cfworker/json-schema": "^4.2.0",
+    "@gatekeeper/pii-scrub": "workspace:*",
     "@gatekeeper/providers": "workspace:*",
     "@gatekeeper/ratelimit": "workspace:*",
+    "@gatekeeper/semcache": "workspace:*",
     "@gatekeeper/sse-proxy": "workspace:*",
     "fastify": "^5.12.8",
     "ioredis": "^6.2.0",

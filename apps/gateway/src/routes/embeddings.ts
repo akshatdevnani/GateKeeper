@@ -107,6 +107,7 @@ export function embeddingsRoutes(app: FastifyInstance, opts: EmbeddingsRouteOpti
           error_code: errorCode,
           attempts,
           fallback: false,
+          cache: null,
         });
       } catch (err) {
         log.error({ err }, 'failed to record usage');

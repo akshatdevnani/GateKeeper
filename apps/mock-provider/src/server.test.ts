@@ -368,6 +368,17 @@ describe('embeddings', () => {
     expect(again.data[0]?.embedding).toEqual(a.data[0]?.embedding);
   });
 
+  it('gives reworded text a high cosine and unrelated text a low one', async () => {
+    const { url } = await start();
+    const vec = async (input: string): Promise<number[]> =>
+      ((await (await embed(url, { model: 'mock-embed', input })).json()) as EmbeddingsJson).data[0]
+        ?.embedding ?? [];
+    const dot = (a: number[], b: number[]): number => a.reduce((s, x, i) => s + x * (b[i] ?? 0), 0);
+    const base = await vec('What is the capital of France?');
+    expect(dot(base, await vec('what is the capital city of france'))).toBeGreaterThan(0.85);
+    expect(dot(base, await vec('Explain how photosynthesis works in plants'))).toBeLessThan(0.3);
+  });
+
   it('treats a flat token array as one input and only batches string[] / number[][]', async () => {
     const { url } = await start();
     const count = async (input: unknown): Promise<number> =>

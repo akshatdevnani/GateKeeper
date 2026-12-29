@@ -1,0 +1,711 @@
+[
+  {
+    "id": "prog-01",
+    "domain": "programming",
+    "base": "How do I reverse a string in Python?",
+    "paraphrase": "What's the way to flip a string around in Python?",
+    "negative": "How do I reverse a list in Python?"
+  },
+  {
+    "id": "prog-02",
+    "domain": "programming",
+    "base": "What is the difference between a list and a tuple in Python?",
+    "paraphrase": "How do lists and tuples differ in Python?",
+    "negative": "What is the difference between a list and a set in Python?"
+  },
+  {
+    "id": "prog-03",
+    "domain": "programming",
+    "base": "How do I undo the last git commit but keep my changes?",
+    "paraphrase": "I want to remove my latest git commit while keeping the edits in my working tree; how?",
+    "negative": "How do I undo the last git commit and discard my changes?"
+  },
+  {
+    "id": "prog-04",
+    "domain": "programming",
+    "base": "What does the const keyword do in JavaScript?",
+    "paraphrase": "What is the purpose of const in JavaScript?",
+    "negative": "What does the const keyword do in C++?"
+  },
+  {
+    "id": "prog-05",
+    "domain": "programming",
+    "base": "How do I read a file line by line in Node.js?",
+    "paraphrase": "What's the way to process a file one line at a time in Node.js?",
+    "negative": "How do I write a file line by line in Node.js?"
+  },
+  {
+    "id": "prog-06",
+    "domain": "programming",
+    "base": "What is a SQL inner join?",
+    "paraphrase": "Explain what an inner join is in SQL.",
+    "negative": "What is a SQL outer join?"
+  },
+  {
+    "id": "prog-07",
+    "domain": "programming",
+    "base": "How do I check if a key exists in a Python dictionary?",
+    "paraphrase": "How can I test whether a dictionary in Python contains a given key?",
+    "negative": "How do I check if a value exists in a Python dictionary?"
+  },
+  {
+    "id": "prog-08",
+    "domain": "programming",
+    "base": "What is the time complexity of binary search?",
+    "paraphrase": "How fast is binary search in big O terms?",
+    "negative": "What is the time complexity of linear search?"
+  },
+  {
+    "id": "prog-09",
+    "domain": "programming",
+    "base": "How do I install a package with pip?",
+    "paraphrase": "What command installs a package using pip?",
+    "negative": "How do I uninstall a package with pip?"
+  },
+  {
+    "id": "prog-10",
+    "domain": "programming",
+    "base": "What is the difference between == and === in JavaScript?",
+    "paraphrase": "How does == differ from === in JavaScript?",
+    "negative": "What is the difference between = and == in JavaScript?"
+  },
+
+  {
+    "id": "math-01",
+    "domain": "maths",
+    "base": "What is the derivative of sin(x)?",
+    "paraphrase": "Differentiate sin(x) with respect to x.",
+    "negative": "What is the derivative of cos(x)?"
+  },
+  {
+    "id": "math-02",
+    "domain": "maths",
+    "base": "What is the principal square root of 144?",
+    "paraphrase": "Which non-negative number multiplied by itself gives 144?",
+    "negative": "What is the principal square root of 169?"
+  },
+  {
+    "id": "math-03",
+    "domain": "maths",
+    "base": "How many degrees are in the angles of a triangle added together?",
+    "paraphrase": "What do the interior angles of a triangle sum to, in degrees?",
+    "negative": "How many degrees are in the angles of a quadrilateral added together?"
+  },
+  {
+    "id": "math-04",
+    "domain": "maths",
+    "base": "What is 15% of 200?",
+    "paraphrase": "Calculate fifteen percent of 200.",
+    "negative": "What is 15% of 300?"
+  },
+  {
+    "id": "math-05",
+    "domain": "maths",
+    "base": "What is the formula for the area of a circle?",
+    "paraphrase": "How do I calculate the area of a circle?",
+    "negative": "What is the formula for the circumference of a circle?"
+  },
+  {
+    "id": "math-06",
+    "domain": "maths",
+    "base": "What is the value of pi to five decimal places?",
+    "paraphrase": "Give me pi rounded to 5 decimal places.",
+    "negative": "What is the value of e to five decimal places?"
+  },
+  {
+    "id": "math-07",
+    "domain": "maths",
+    "base": "Is 91 a prime number?",
+    "paraphrase": "Can 91 be called prime?",
+    "negative": "Is 97 a prime number?"
+  },
+  {
+    "id": "math-08",
+    "domain": "maths",
+    "base": "What is the sum of the first 100 positive integers?",
+    "paraphrase": "Add up all whole numbers from 1 through 100; what do you get?",
+    "negative": "What is the sum of the first 50 positive integers?"
+  },
+  {
+    "id": "math-09",
+    "domain": "maths",
+    "base": "How do I solve a quadratic equation?",
+    "paraphrase": "What method can I use to find the roots of a quadratic equation?",
+    "negative": "How do I solve a linear equation?"
+  },
+  {
+    "id": "math-10",
+    "domain": "maths",
+    "base": "What is the integral of 1/x?",
+    "paraphrase": "Find the antiderivative of 1/x.",
+    "negative": "What is the derivative of 1/x?"
+  },
+
+  {
+    "id": "geo-01",
+    "domain": "geography",
+    "base": "What is the capital of Australia?",
+    "paraphrase": "Which city is Australia's capital?",
+    "negative": "What is the capital of Austria?"
+  },
+  {
+    "id": "geo-02",
+    "domain": "geography",
+    "base": "What is the longest river in Africa?",
+    "paraphrase": "Which river in Africa is the longest?",
+    "negative": "What is the longest river in Asia?"
+  },
+  {
+    "id": "geo-03",
+    "domain": "geography",
+    "base": "Which is the largest country in the world by total area?",
+    "paraphrase": "Measured by total area, what country is biggest on Earth?",
+    "negative": "Which is the largest country in the world by population?"
+  },
+  {
+    "id": "geo-04",
+    "domain": "geography",
+    "base": "What is the highest mountain above sea level in the world?",
+    "paraphrase": "Which mountain's peak is highest above sea level on Earth?",
+    "negative": "What is the highest mountain above sea level in North America?"
+  },
+  {
+    "id": "geo-05",
+    "domain": "geography",
+    "base": "How many sovereign countries are there in South America?",
+    "paraphrase": "What's the number of sovereign nations in South America?",
+    "negative": "How many sovereign countries are there in North America?"
+  },
+  {
+    "id": "geo-06",
+    "domain": "geography",
+    "base": "What is the capital of Canada?",
+    "paraphrase": "Name the city that serves as Canada's capital.",
+    "negative": "What is the largest city of Canada?"
+  },
+  {
+    "id": "geo-07",
+    "domain": "geography",
+    "base": "Which ocean is the largest?",
+    "paraphrase": "What is the biggest ocean on the planet?",
+    "negative": "Which ocean is the smallest?"
+  },
+  {
+    "id": "geo-08",
+    "domain": "geography",
+    "base": "What is the official language of Brazil?",
+    "paraphrase": "Which language do people officially speak in Brazil?",
+    "negative": "What is the official language of Argentina?"
+  },
+  {
+    "id": "geo-09",
+    "domain": "geography",
+    "base": "Which continent is Egypt in?",
+    "paraphrase": "On what continent would you find Egypt?",
+    "negative": "Which continent is Brazil in?"
+  },
+  {
+    "id": "geo-10",
+    "domain": "geography",
+    "base": "What is the driest non-polar desert in the world?",
+    "paraphrase": "Which non-polar desert gets the least rainfall on Earth?",
+    "negative": "What is the largest hot desert in the world?"
+  },
+
+  {
+    "id": "sci-01",
+    "domain": "science",
+    "base": "What is the chemical symbol for gold?",
+    "paraphrase": "Which symbol represents gold on the periodic table?",
+    "negative": "What is the chemical symbol for silver?"
+  },
+  {
+    "id": "sci-02",
+    "domain": "science",
+    "base": "How many planets are in our solar system?",
+    "paraphrase": "What is the number of planets orbiting our Sun?",
+    "negative": "How many moons does Mars have?"
+  },
+  {
+    "id": "sci-03",
+    "domain": "science",
+    "base": "What is the speed of light in a vacuum?",
+    "paraphrase": "How fast does light travel in empty space?",
+    "negative": "What is the speed of sound in air?"
+  },
+  {
+    "id": "sci-04",
+    "domain": "science",
+    "base": "What gas do plants absorb during photosynthesis?",
+    "paraphrase": "Which gas is taken in by plants when they photosynthesize?",
+    "negative": "What gas do plants release during photosynthesis?"
+  },
+  {
+    "id": "sci-05",
+    "domain": "science",
+    "base": "At what temperature does water boil at sea level in Celsius?",
+    "paraphrase": "In degrees Celsius, what is water's boiling point at sea level?",
+    "negative": "At what temperature does water freeze at sea level in Celsius?"
+  },
+  {
+    "id": "sci-06",
+    "domain": "science",
+    "base": "What is the powerhouse of the cell?",
+    "paraphrase": "Which organelle produces most of a cell's energy?",
+    "negative": "What is the control center of the cell?"
+  },
+  {
+    "id": "sci-07",
+    "domain": "science",
+    "base": "What is the atomic number of carbon?",
+    "paraphrase": "Carbon sits at which atomic number?",
+    "negative": "What is the atomic number of oxygen?"
+  },
+  {
+    "id": "sci-08",
+    "domain": "science",
+    "base": "Why is the sky blue?",
+    "paraphrase": "What causes the sky to appear blue during the day?",
+    "negative": "Why is the sky red at sunset?"
+  },
+  {
+    "id": "sci-09",
+    "domain": "science",
+    "base": "What is the most abundant gas in Earth's atmosphere?",
+    "paraphrase": "Which gas makes up the largest share of the air we breathe?",
+    "negative": "What is the most abundant gas in Mars's atmosphere?"
+  },
+  {
+    "id": "sci-10",
+    "domain": "science",
+    "base": "Who proposed the theory of general relativity?",
+    "paraphrase": "Which scientist came up with general relativity?",
+    "negative": "Who proposed the theory of evolution by natural selection?"
+  },
+
+  {
+    "id": "cook-01",
+    "domain": "cooking",
+    "base": "How long should I boil an egg for a hard-boiled result?",
+    "paraphrase": "What's the boiling time for a hard-boiled egg?",
+    "negative": "How long should I boil an egg for a soft-boiled result?"
+  },
+  {
+    "id": "cook-02",
+    "domain": "cooking",
+    "base": "What is the best way to cook rice on the stove?",
+    "paraphrase": "What's the best method for cooking rice in a pot on the stovetop?",
+    "negative": "What is the best way to cook rice in a microwave?"
+  },
+  {
+    "id": "cook-03",
+    "domain": "cooking",
+    "base": "How do I make pancakes from scratch?",
+    "paraphrase": "What's a from-scratch recipe for pancakes?",
+    "negative": "How do I make waffles from scratch?"
+  },
+  {
+    "id": "cook-04",
+    "domain": "cooking",
+    "base": "What temperature should I bake chicken breast at in Fahrenheit?",
+    "paraphrase": "At how many degrees Fahrenheit should chicken breasts be baked?",
+    "negative": "What internal temperature should chicken breast reach in Fahrenheit?"
+  },
+  {
+    "id": "cook-05",
+    "domain": "cooking",
+    "base": "Can I substitute baking soda for baking powder?",
+    "paraphrase": "Is it okay to use baking soda in place of baking powder?",
+    "negative": "Can I substitute baking powder for baking soda?"
+  },
+  {
+    "id": "cook-06",
+    "domain": "cooking",
+    "base": "How many tablespoons are in a cup?",
+    "paraphrase": "A cup equals how many tablespoons?",
+    "negative": "How many teaspoons are in a tablespoon?"
+  },
+  {
+    "id": "cook-07",
+    "domain": "cooking",
+    "base": "How do I keep guacamole from turning brown?",
+    "paraphrase": "What stops guacamole from going brown?",
+    "negative": "How do I make guacamole from scratch?"
+  },
+  {
+    "id": "cook-08",
+    "domain": "cooking",
+    "base": "How long can cooked rice be stored in the fridge?",
+    "paraphrase": "For how many days is leftover cooked rice safe in the refrigerator?",
+    "negative": "How long can cooked rice be stored in the freezer?"
+  },
+  {
+    "id": "cook-09",
+    "domain": "cooking",
+    "base": "What is the difference between baking and roasting?",
+    "paraphrase": "How does roasting differ from baking?",
+    "negative": "What is the difference between baking and boiling?"
+  },
+  {
+    "id": "cook-10",
+    "domain": "cooking",
+    "base": "How do I make a vegetarian lasagna?",
+    "paraphrase": "What's a good recipe for lasagna without meat?",
+    "negative": "How do I make a vegan lasagna?"
+  },
+
+  {
+    "id": "fin-01",
+    "domain": "finance",
+    "base": "What is compound interest?",
+    "paraphrase": "Explain how compound interest works.",
+    "negative": "What is simple interest?"
+  },
+  {
+    "id": "fin-02",
+    "domain": "finance",
+    "base": "What is the difference between a Roth IRA and a traditional IRA?",
+    "paraphrase": "How does a Roth IRA differ from a traditional IRA?",
+    "negative": "What is the difference between a Roth IRA and a 401(k)?"
+  },
+  {
+    "id": "fin-03",
+    "domain": "finance",
+    "base": "How do I calculate return on investment?",
+    "paraphrase": "What formula gives me ROI?",
+    "negative": "How do I calculate return on equity?"
+  },
+  {
+    "id": "fin-04",
+    "domain": "finance",
+    "base": "What is a dividend in investing?",
+    "paraphrase": "Explain what dividends are in the context of stocks.",
+    "negative": "What is a stock split?"
+  },
+  {
+    "id": "fin-05",
+    "domain": "finance",
+    "base": "What does APR stand for on credit cards?",
+    "paraphrase": "In the credit card context, what do the letters APR mean?",
+    "negative": "What does APY stand for on savings accounts?"
+  },
+  {
+    "id": "fin-06",
+    "domain": "finance",
+    "base": "What is inflation?",
+    "paraphrase": "Can you explain inflation?",
+    "negative": "What is deflation?"
+  },
+  {
+    "id": "fin-07",
+    "domain": "finance",
+    "base": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+    "paraphrase": "If I invest $10,000 at a 5% yearly compounded rate, what will it be after five years?",
+    "negative": "How much is 10,000 dollars worth after 5 years at 5% annual simple interest?"
+  },
+  {
+    "id": "fin-08",
+    "domain": "finance",
+    "base": "What is a bull market?",
+    "paraphrase": "Define bull market.",
+    "negative": "What is a bear market?"
+  },
+  {
+    "id": "fin-09",
+    "domain": "finance",
+    "base": "What is the difference between a credit score and a credit report?",
+    "paraphrase": "How do a credit score and a credit report differ?",
+    "negative": "What is the difference between a debit card and a credit card?"
+  },
+  {
+    "id": "fin-10",
+    "domain": "finance",
+    "base": "Should I pay off debt before investing?",
+    "paraphrase": "Is it better to clear my debts prior to starting to invest?",
+    "negative": "Should I pay off a mortgage before investing?"
+  },
+
+  {
+    "id": "health-01",
+    "domain": "health",
+    "base": "How many hours of sleep do adults need?",
+    "paraphrase": "What is the recommended amount of nightly sleep for adults?",
+    "negative": "How many hours of sleep do newborns need?"
+  },
+  {
+    "id": "health-02",
+    "domain": "health",
+    "base": "What are the symptoms of dehydration?",
+    "paraphrase": "How can I tell if I am dehydrated?",
+    "negative": "What are the symptoms of overhydration?"
+  },
+  {
+    "id": "health-03",
+    "domain": "health",
+    "base": "How much water should I drink each day?",
+    "paraphrase": "What's the recommended daily water intake?",
+    "negative": "How much caffeine should I consume each day?"
+  },
+  {
+    "id": "health-04",
+    "domain": "health",
+    "base": "What is the normal resting heart rate for adults?",
+    "paraphrase": "What beats per minute is typical for an adult at rest?",
+    "negative": "What is the normal resting heart rate for newborns?"
+  },
+  {
+    "id": "health-05",
+    "domain": "health",
+    "base": "What is vitamin C good for?",
+    "paraphrase": "What are the benefits of vitamin C?",
+    "negative": "What is vitamin D good for?"
+  },
+  {
+    "id": "health-06",
+    "domain": "health",
+    "base": "How long does the common cold usually last?",
+    "paraphrase": "For how many days does a typical cold hang around?",
+    "negative": "How long does the flu usually last?"
+  },
+  {
+    "id": "health-07",
+    "domain": "health",
+    "base": "What is the difference between a virus and a bacterium?",
+    "paraphrase": "How do viruses differ from bacteria?",
+    "negative": "What is the difference between a virus and a fungus?"
+  },
+  {
+    "id": "health-08",
+    "domain": "health",
+    "base": "What is a healthy BMI range for adults?",
+    "paraphrase": "Which body mass index values count as healthy for grown-ups?",
+    "negative": "What is a healthy blood pressure range for adults?"
+  },
+  {
+    "id": "health-09",
+    "domain": "health",
+    "base": "How can I lower my cholesterol naturally?",
+    "paraphrase": "What natural ways exist to reduce cholesterol?",
+    "negative": "How can I lower my blood pressure naturally?"
+  },
+  {
+    "id": "health-10",
+    "domain": "health",
+    "base": "What are good sources of protein for vegetarians?",
+    "paraphrase": "Which foods give vegetarians plenty of protein?",
+    "negative": "What are good sources of iron for vegetarians?"
+  },
+
+  {
+    "id": "travel-01",
+    "domain": "travel",
+    "base": "Do I need a visa to visit Japan as a US citizen?",
+    "paraphrase": "Does a US passport holder require a visa for Japan?",
+    "negative": "Do I need a visa to visit Japan as an Indian citizen?"
+  },
+  {
+    "id": "travel-02",
+    "domain": "travel",
+    "base": "What is the best time of year to visit Iceland?",
+    "paraphrase": "When should I travel to Iceland?",
+    "negative": "What is the best time of year to visit Thailand?"
+  },
+  {
+    "id": "travel-03",
+    "domain": "travel",
+    "base": "How do I get from Heathrow airport to central London?",
+    "paraphrase": "What's the best way to travel between Heathrow and the city center of London?",
+    "negative": "How do I get from Gatwick airport to central London?"
+  },
+  {
+    "id": "travel-04",
+    "domain": "travel",
+    "base": "What currency is used in Switzerland?",
+    "paraphrase": "Which money do people use in Switzerland?",
+    "negative": "What currency is used in Sweden?"
+  },
+  {
+    "id": "travel-05",
+    "domain": "travel",
+    "base": "How long is the flight from New York to London?",
+    "paraphrase": "How many hours does it take to fly from New York to London?",
+    "negative": "How long is the flight from New York to Paris?"
+  },
+  {
+    "id": "travel-06",
+    "domain": "travel",
+    "base": "What are the top attractions in Rome?",
+    "paraphrase": "Which sights in Rome should I not miss?",
+    "negative": "What are the top attractions in Paris?"
+  },
+  {
+    "id": "travel-07",
+    "domain": "travel",
+    "base": "How much carry-on luggage can I bring on a domestic flight?",
+    "paraphrase": "What's the carry-on baggage allowance for a domestic flight?",
+    "negative": "How much luggage can I check on an international flight?"
+  },
+  {
+    "id": "travel-08",
+    "domain": "travel",
+    "base": "Is it safe to drink tap water in Mexico?",
+    "paraphrase": "Can travelers drink the tap water in Mexico?",
+    "negative": "Is it safe to drink tap water in Germany?"
+  },
+  {
+    "id": "travel-09",
+    "domain": "travel",
+    "base": "What is the time difference between New York and Tokyo?",
+    "paraphrase": "How many hours apart are New York and Tokyo?",
+    "negative": "What is the time difference between New York and London?"
+  },
+  {
+    "id": "travel-10",
+    "domain": "travel",
+    "base": "Which side of the road do people drive on in the UK?",
+    "paraphrase": "In the United Kingdom, do cars keep to the left or the right?",
+    "negative": "Which side of the road do people drive on in France?"
+  },
+
+  {
+    "id": "hist-01",
+    "domain": "history",
+    "base": "Who was the first president of the United States?",
+    "paraphrase": "Who served as the US's first president?",
+    "negative": "Who was the second president of the United States?"
+  },
+  {
+    "id": "hist-02",
+    "domain": "history",
+    "base": "In what year did World War II end?",
+    "paraphrase": "When did the Second World War come to an end?",
+    "negative": "In what year did World War I end?"
+  },
+  {
+    "id": "hist-03",
+    "domain": "history",
+    "base": "Who built the pyramids of Giza?",
+    "paraphrase": "Which people constructed Giza's pyramids?",
+    "negative": "Who built the Great Wall of China?"
+  },
+  {
+    "id": "hist-04",
+    "domain": "history",
+    "base": "What caused the fall of the Roman Empire?",
+    "paraphrase": "Why did the Roman Empire collapse?",
+    "negative": "What caused the fall of the Berlin Wall?"
+  },
+  {
+    "id": "hist-05",
+    "domain": "history",
+    "base": "When did the French Revolution begin?",
+    "paraphrase": "In which year did the revolution in France start?",
+    "negative": "When did the French Revolution end?"
+  },
+  {
+    "id": "hist-06",
+    "domain": "history",
+    "base": "Which explorer sailing for Spain reached the Americas in 1492?",
+    "paraphrase": "Who crossed the Atlantic for the Spanish crown in 1492 and landed in the Caribbean?",
+    "negative": "Which explorer sailing from Greenland reached the Americas around the year 1000?"
+  },
+  {
+    "id": "hist-07",
+    "domain": "history",
+    "base": "What was the Cold War?",
+    "paraphrase": "Can you explain what the Cold War was?",
+    "negative": "What was the Cuban Missile Crisis?"
+  },
+  {
+    "id": "hist-08",
+    "domain": "history",
+    "base": "Who wrote the Declaration of Independence?",
+    "paraphrase": "Which founding father was the main author of the Declaration of Independence?",
+    "negative": "Who wrote the Emancipation Proclamation?"
+  },
+  {
+    "id": "hist-09",
+    "domain": "history",
+    "base": "When did India gain independence?",
+    "paraphrase": "In which year did India become independent?",
+    "negative": "When did India become a republic?"
+  },
+  {
+    "id": "hist-10",
+    "domain": "history",
+    "base": "What was the Renaissance?",
+    "paraphrase": "What does the term Renaissance refer to in history?",
+    "negative": "What was the Reformation?"
+  },
+
+  {
+    "id": "lang-01",
+    "domain": "language",
+    "base": "How do you say hello in Spanish?",
+    "paraphrase": "What's the Spanish word for hello?",
+    "negative": "How do you say hello in French?"
+  },
+  {
+    "id": "lang-02",
+    "domain": "language",
+    "base": "What is the plural of mouse?",
+    "paraphrase": "What's the plural form of mouse?",
+    "negative": "What is the plural of moose?"
+  },
+  {
+    "id": "lang-03",
+    "domain": "language",
+    "base": "What is the past tense of the verb 'to go'?",
+    "paraphrase": "How do you put 'go' into the past?",
+    "negative": "What is the past participle of the verb 'to go'?"
+  },
+  {
+    "id": "lang-04",
+    "domain": "language",
+    "base": "What does the word 'ephemeral' mean?",
+    "paraphrase": "What is the definition of ephemeral?",
+    "negative": "What does the word 'ethereal' mean?"
+  },
+  {
+    "id": "lang-05",
+    "domain": "language",
+    "base": "What is the difference between 'affect' and 'effect'?",
+    "paraphrase": "How do 'affect' and 'effect' differ?",
+    "negative": "What is the difference between 'accept' and 'except'?"
+  },
+  {
+    "id": "lang-06",
+    "domain": "language",
+    "base": "How do you say thank you in Japanese?",
+    "paraphrase": "What is the Japanese way of saying thanks?",
+    "negative": "How do you say thank you in Korean?"
+  },
+  {
+    "id": "lang-07",
+    "domain": "language",
+    "base": "What is a synonym for happy?",
+    "paraphrase": "Give me a word that means the same as happy.",
+    "negative": "What is an antonym for happy?"
+  },
+  {
+    "id": "lang-08",
+    "domain": "language",
+    "base": "How many letters are in the English alphabet?",
+    "paraphrase": "What's the count of letters in the English alphabet?",
+    "negative": "How many letters are in the Greek alphabet?"
+  },
+  {
+    "id": "lang-09",
+    "domain": "language",
+    "base": "What is the correct spelling: 'definately' or 'definitely'?",
+    "paraphrase": "Which is spelled right, 'definately' or 'definitely'?",
+    "negative": "What is the correct spelling: 'separate' or 'seperate'?"
+  },
+  {
+    "id": "lang-10",
+    "domain": "language",
+    "base": "Translate 'good morning' into German.",
+    "paraphrase": "How would you say 'good morning' in German?",
+    "negative": "Translate 'good night' into German."
+  }
+]

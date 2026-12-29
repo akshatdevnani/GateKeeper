@@ -11,7 +11,11 @@ const LONG_PROMPT =
   'please count slowly through the following words one after another until the very end of this sentence';
 
 beforeAll(async () => {
-  stack = await startStack({ bodyLimitBytes: 65_536, mockChunkDelayMs: 50 });
+  stack = await startStack({
+    bodyLimitBytes: 65_536,
+    mockChunkDelayMs: 50,
+    redisUrl: process.env['TEST_REDIS_URL'] || 'redis://127.0.0.1:16379/15',
+  });
   // Only baseURL and apiKey differ from a plain OpenAI setup.
   client = new OpenAI({ baseURL: stack.baseURL, apiKey: stack.apiKey, maxRetries: 0 });
 });
@@ -84,6 +88,31 @@ describe('openai SDK against the gateway', () => {
     expect(chunks.some((c) => c.choices[0]?.finish_reason === 'stop')).toBe(true);
   });
 
+  it('stream repeated twice: the second is an exact cache hit with identical text', async () => {
+    const params = {
+      model: MODEL,
+      temperature: 0,
+      messages: [{ role: 'user' as const, content: `cache probe ${uniqueRequestId('c')}` }],
+      stream: true as const,
+    };
+    const read = async () => {
+      const { data, response } = await client.chat.completions.create(params).withResponse();
+      let text = '';
+      for await (const chunk of data) text += chunk.choices[0]?.delta.content ?? '';
+      return { text, cache: response.headers.get('x-gatekeeper-cache') };
+    };
+    const first = await read();
+    expect(first.cache).toBe('miss');
+    expect(first.text).toContain('Mock reply to');
+    // The store is asynchronous (after [DONE]), so poll briefly.
+    let second = await read();
+    for (let i = 0; i < 20 && second.cache !== 'hit'; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      second = await read();
+    }
+    expect(second.cache).toBe('hit');
+    expect(second.text).toBe(first.text);
+  });
   it('stream helper: finalChatCompletion() resolves with the content', async () => {
     const runner = client.chat.completions.stream({
       model: MODEL,
