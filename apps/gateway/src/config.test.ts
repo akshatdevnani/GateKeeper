@@ -25,7 +25,13 @@ describe('loadConfig', () => {
       upstreamHeadersTimeoutMs: 30000,
       upstreamIdleTimeoutMs: 60000,
       upstreamTotalTimeoutMs: 120000,
+      upstreamDeadlineMs: 60000,
+      retry: { maxRetries: 2, baseMs: 200, capMs: 2000 },
+      breaker: { failureThreshold: 5, windowMs: 30000, cooldownMs: 15000 },
       providers: [],
+      redisUrl: undefined,
+      redisCommandTimeoutMs: 100,
+      gatewayReplicas: 1,
     });
     expect(Object.isFrozen(config)).toBe(true);
   });

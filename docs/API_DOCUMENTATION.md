@@ -15,37 +15,43 @@ A malformed, unknown, revoked or disabled-tenant key all return the identical `4
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/chat/completions` | Chat; `stream: true` returns SSE ending with `data: [DONE]`. **Implemented (Step 4):** models are prefixed by provider (`mock/mock-small`, `groq/openai/gpt-oss-20b`, `ollama/llama3.2`); the body is forwarded unchanged except `model` and `stream_options.include_usage`; the usage-only chunk is dropped unless the client asked for it; the response `model` field is the provider's model name |
-| POST | `/v1/embeddings` | Embeddings passthrough with metering (not cached) |
-| GET | `/v1/models` | Aliases (`gk/cheap`, `gk/fast`, `gk/smart`) and concrete models the key's plan allows. **Implemented (Step 4):** lists the prefixed models of the configured providers (no aliases or plans yet) |
+| POST | `/v1/chat/completions` | Chat; `stream: true` returns SSE ending with `data: [DONE]`. **Implemented:** models are prefixed by provider (`mock/mock-small`, `groq/openai/gpt-oss-20b`, `gemini/gemini-3.1-flash-lite`, `anthropic/claude-haiku-5-5`, `ollama/llama3.2`) or are an alias (`gk/cheap`, `gk/fast`, `gk/smart`, see [ADR-031](DESIGN_DECISIONS.md)); routing, retries and fallback apply (ADR-030); the body is forwarded to OpenAI-compatible providers unchanged except `model`, `max_tokens` and `stream_options.include_usage`; the usage-only chunk is dropped unless the client asked for it; the response `model` field is the provider's model name (the public id served is in `x-gatekeeper-model`). Anthropic models are translated (ADR-029) |
+| POST | `/v1/embeddings` | **Implemented (ADR-032):** OpenAI-shaped request (`model`, `input` string / string array / token array(s), `encoding_format`, `dimensions`) and response. Embedding models only (`mock/mock-embed`, `gemini/gemini-embedding-001`, `ollama/nomic-embed-text`); no routing, no cross-model fallback; Gemini defaults to 768 dimensions; metered, not cached |
+| GET | `/v1/models` | **Implemented:** the three aliases (`owned_by: gatekeeper`, listed only when a chat model exists) followed by the prefixed models of the configured providers, chat and embedding. The list is not filtered by plan; a tier the plan doesn't allow gets `403 model_not_allowed` at request time |
 
 **Behaviour differences from OpenAI** (deliberate, documented):
-- If `max_tokens` is omitted, the gateway sets it to the plan's default cap.
+- If `max_tokens` is omitted, the gateway sets it to the plan's default cap (free 1024, demo 512, pro 2048, internal 4096). `max_completion_tokens` takes precedence over `max_tokens`. A value above the plan's maximum (4096 / 1024 / 16384 / 32768) is `400 invalid_request_body` with `param: max_tokens`.
 - `n > 1` is rejected with `400`.
+- For Anthropic models some parameters are dropped (`logprobs`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `seed`, `response_format`, …; full list in ADR-029).
+- An explicit model can be served by a same-tier model on another provider if its provider fails. Send `x-gatekeeper-fallback: off` to disable that.
 
 ### Request headers
 | Header | Effect |
 |---|---|
 | `x-request-id` | Used if it matches `[A-Za-z0-9._-]{1,128}`, otherwise a UUID is generated |
-| `x-gatekeeper-cache: no-store` | Bypass read and write of both caches |
-| `x-gatekeeper-fault` | Fault injection for demos; honoured **only** for `debug_trace` keys |
+| `x-gatekeeper-fallback: off` | **Implemented.** Pin the request to the requested model; no substitute models (retries still apply) |
+| `x-gatekeeper-cache: no-store` | Bypass read and write of both caches (planned, Week 3) |
+| `x-gatekeeper-fault` | Fault injection for demos; honoured **only** for `debug_trace` keys (planned, Week 4) |
 
 ### Response headers
 | Header | Value |
 |---|---|
 | `x-request-id` | Request id |
-| `x-gatekeeper-cache` | `hit` · `semantic` · `miss` · `bypass` |
-| `x-gatekeeper-provider` | Provider that served the response |
-| `server-timing` | Gateway vs upstream time (non-stream) |
-| `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests` | Rate-limit state |
-| `retry-after` | On `429` |
-| `x-gatekeeper-trace` | `debug_trace` keys only: JSON list of `{stage, decision, ms}` |
+| `x-gatekeeper-provider` | Provider that served the response (chat, embeddings) |
+| `x-gatekeeper-model` | Public model id that served the response, e.g. `groq/openai/gpt-oss-20b`; differs from the requested model on fallback and for aliases |
+| `x-ratelimit-limit-requests` | The key's `rpm` (success and `429`, stream and non-stream) |
+| `x-ratelimit-remaining-requests` | Whole tokens left in the bucket (≥ 0) |
+| `x-ratelimit-reset-requests` | Time until the bucket is full again, seconds with up to 3 decimals, e.g. `1.5s` |
+| `retry-after` | Integer seconds (≥ 1) on `429`; also `1` on `503 all_providers_unavailable` and forwarded on `503 upstream_rate_limited` |
+| `x-gatekeeper-cache` | `hit` · `semantic` · `miss` · `bypass` (planned, Week 3) |
+| `server-timing` | Gateway vs upstream time (planned, Week 4) |
+| `x-gatekeeper-trace` | `debug_trace` keys only: JSON list of `{stage, decision, ms}` (planned, Week 4) |
 
 ## Operational
 | Method | Path | Description |
 |---|---|---|
 | GET | `/healthz` | Liveness: the process is up. Always `200 {"status":"ok"}` (implemented) |
-| GET | `/readyz` | Readiness. `200 {"status":"ready","checks":{"postgres":"ok"}}`, `503 {"status":"not_ready","checks":{…}}` or `503 {"status":"draining"}` (implemented; the `postgres` check runs `SELECT 1`; Redis checks come later) |
+| GET | `/readyz` | Readiness. `200 {"status":"ready","checks":{"postgres":"ok","redis":"ok"}}`, `503 {"status":"not_ready","checks":{…}}` or `503 {"status":"draining"}` (implemented; the `postgres` check runs `SELECT 1`; `redis` is `ok`, `degraded` or `disabled` and is informational: it never makes the probe fail, ADR-033) |
 
 Probe bodies are deliberately not OpenAI-shaped (ADR-022). During shutdown, API requests get `503 service_unavailable` with `connection: close`.
 
@@ -58,7 +64,7 @@ Every non-probe error is `{ "error": { "message", "type", "param", "code" } }` w
 | 404 | `invalid_request_error` | `not_found` |
 | 413 | `invalid_request_error` | `request_too_large` |
 | 415 | `invalid_request_error` | `unsupported_media_type` |
-| 429 | `rate_limit_error` | (with `retry-after`) |
+| 429 | `rate_limit_error` / `insufficient_quota` | `rate_limit_exceeded` / `budget_exceeded` (with `retry-after`, see below) |
 | 5xx | `api_error` | `internal_error`, `service_unavailable`; message is generic + request id, never internal details |
 
 ## Admin API
@@ -107,29 +113,42 @@ Shape: `{ "error": { "message": string, "type": string, "code": string } }`
 
 | Situation | HTTP | type | code |
 |---|---|---|---|
-| Missing/invalid/revoked key | 401 | `invalid_request_error` | `invalid_api_key` |
-| Model not allowed for plan | 403 | `permission_denied` | `model_not_allowed` |
-| Invalid body | 400 | `invalid_request_error` | `invalid_body` |
-| Injection / policy block | 400 | `invalid_request_error` | `policy_violation` |
+| Missing/invalid/revoked key | 401 | `authentication_error` | `invalid_api_key` |
+| Model not allowed for plan (tier) | 403 | `permission_error` | `model_not_allowed` |
+| Invalid body | 400 | `invalid_request_error` | `invalid_request_body` |
+| Injection / policy block (Week 3) | 400 | `invalid_request_error` | `policy_violation` |
 | Rate limit | 429 | `rate_limit_error` | `rate_limit_exceeded` |
 | Budget exhausted | 429 | `insufficient_quota` | `budget_exceeded` |
-| All providers failed | 502 | `api_error` | `upstream_error` |
-| All breakers open | 503 | `api_error` | `upstream_unavailable` |
-| Overall deadline exceeded | 504 | `api_error` | `upstream_timeout` |
+| All candidates failed | 502 | `api_error` | `upstream_error` |
+| All breakers open | 503 | `api_error` | `all_providers_unavailable` |
+| Overall deadline exceeded / provider timeout | 504 | `api_error` | `upstream_timeout` |
 
 Mid-stream failures (after the first byte) are sent as an SSE error event, after which the stream is closed.
 
-### Implemented so far (Step 4, single provider, no retries/fallback yet)
+### Rate-limit and budget `429` (implemented, ADR-033)
+```json
+{ "error": { "message": "Rate limit reached for requests. Retry in 2 second(s).", "type": "rate_limit_error", "param": null, "code": "rate_limit_exceeded" } }
+{ "error": { "message": "The monthly budget for this account is exhausted.", "type": "insufficient_quota", "param": null, "code": "budget_exceeded" } }
+```
+Both carry `retry-after` (whole seconds, at least 1) and the three `x-ratelimit-*` headers. For a budget `429`, `retry-after` is the time until the next UTC month. A rate-limited request consumes no budget and a budget-denied request consumes no rate-limit token. If the client disconnects during admission the request ends as `499 client_closed_request` (only visible in logs and usage).
+
+### Routing, embeddings and resilience errors (implemented)
 | Situation | HTTP | code |
 |---|---|---|
-| Body fails the shallow schema (`param` = field path) or `n ≠ 1` | 400 | `invalid_request_body` |
+| Body fails the shallow schema (`param` = field path), `n ≠ 1`, or `max_tokens` not a positive integer ≤ the plan maximum | 400 | `invalid_request_body` |
 | Unknown or disabled model | 404 | `model_not_found` |
-| Provider rejected the request (400/422) | 400 | `upstream_invalid_request`: the provider's structured message, redacted and truncated to 500 characters, or a generic message |
-| Provider auth failure (401/403), i.e. *our* provider key | 502 | `upstream_auth_error` |
+| Embedding model on the chat endpoint | 400 | `model_not_chat` |
+| Chat model (or Anthropic) on `/v1/embeddings` | 400 | `model_not_embedding` |
+| Alias with no allowed model that supports the request (tools, JSON, images) | 400 | `no_capable_model` |
+| Model's tier isn't allowed for the plan | 403 | `model_not_allowed` |
+| Every candidate skipped by an open breaker | 503 | `all_providers_unavailable`, `retry-after: 1` |
+| Provider rejected the request (400/422) | 400 | `upstream_invalid_request`: the provider's structured message, redacted and truncated to 500 characters, or a generic message. Never retried or failed over |
+| Provider auth failure (401/403), i.e. *our* provider key | 502 | `upstream_auth_error` (after trying the fallback candidates) |
 | Provider says the model doesn't exist | 502 | `upstream_model_not_found` |
 | Provider rate-limited us (429) | 503 | `upstream_rate_limited`, with `retry-after` forwarded |
-| Provider 5xx, network error, invalid stream | 502 | `upstream_error` |
+| Provider 5xx, network error, invalid stream, pre-commit buffer over 64 KiB | 502 | `upstream_error` |
 | Provider timeout (headers 30 s / idle between events 60 s / total non-stream 120 s) | 504 | `upstream_timeout` |
+| Client closed the connection | 499 | `client_closed_request` (usage row only) |
 | After the first byte | SSE event | `upstream_stream_error`; no `[DONE]` follows. Upstream in-band error events are replaced by this gateway event, never forwarded verbatim |
 
-Raw provider error bodies are never returned or logged.
+Which failures are retried and which fall back is defined in ADR-030. Raw provider error bodies are never returned or logged.

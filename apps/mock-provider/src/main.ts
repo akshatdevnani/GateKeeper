@@ -20,6 +20,15 @@ const envSchema = z.object({
         .filter((m) => m.length > 0),
     )
     .refine((m) => m.length > 0, 'MOCK_MODELS must list at least one model'),
+  MOCK_EMBEDDING_MODELS: z
+    .string()
+    .default('mock-embed')
+    .transform((s) =>
+      s
+        .split(',')
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0),
+    ),
   MOCK_LATENCY_MS: z.coerce.number().int().min(0).max(MAX_DELAY_MS).default(0),
   MOCK_CHUNK_DELAY_MS: z.coerce.number().int().min(0).max(MAX_DELAY_MS).default(0),
   MOCK_STATUS: z.preprocess(
@@ -38,6 +47,7 @@ const env = envSchema.parse(process.env);
 const { server } = createMockServer({
   apiKey: env.MOCK_API_KEY,
   models: env.MOCK_MODELS,
+  embeddingModels: env.MOCK_EMBEDDING_MODELS,
   latencyMs: env.MOCK_LATENCY_MS,
   chunkDelayMs: env.MOCK_CHUNK_DELAY_MS,
   status: env.MOCK_STATUS,

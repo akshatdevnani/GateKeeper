@@ -71,6 +71,23 @@ export interface UpstreamResponse {
   dispose(): void;
   /** Classifies a failure while reading the body: aborted, timeout or network. */
   toError(err: unknown): UpstreamError;
+  /**
+   * Set by adapters that apply the stream idle timeout themselves to the raw upstream reads
+   * (Anthropic), so `readWithIdleTimeout` must not time the translated output again.
+   */
+  idleTimeoutManaged?: boolean;
 }
 
 export type ChatResult = UpstreamResponse | { ok: false; error: UpstreamError };
+
+/**
+ * What the gateway calls. Every adapter accepts an OpenAI-format body and yields an
+ * OpenAI-format response body (raw passthrough for OpenAI-compatible providers, translated for
+ * Anthropic), so the request pipeline never knows which wire protocol is behind a provider.
+ */
+export interface ProviderAdapter {
+  readonly config: ProviderConfig;
+  chat(body: unknown, options: ChatOptions): Promise<ChatResult>;
+  /** Absent when the provider has no embeddings API (Anthropic). Never streams. */
+  embeddings?(body: unknown, options: ChatOptions): Promise<ChatResult>;
+}

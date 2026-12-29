@@ -52,7 +52,12 @@ export function createReadiness(): Readiness {
 
 // Probe bodies are plain status objects ({ status: ... }), not OpenAI error envelopes, on
 // purpose: they are consumed by the platform's probes, not by OpenAI API clients.
-export function healthRoutes(app: FastifyInstance, readinessCheckTimeoutMs: number): void {
+// `redis` is informational: Redis trouble never makes the gateway unready (ADR-009).
+export function healthRoutes(
+  app: FastifyInstance,
+  readinessCheckTimeoutMs: number,
+  redisState: () => 'ok' | 'degraded' | 'disabled' = () => 'disabled',
+): void {
   app.get('/healthz', async (_request, reply) => {
     void reply.header('cache-control', 'no-store');
     return { status: 'ok' };
@@ -68,9 +73,10 @@ export function healthRoutes(app: FastifyInstance, readinessCheckTimeoutMs: numb
     if (app.readiness.isDraining()) {
       return reply.code(503).send({ status: 'draining' });
     }
+    const redis = redisState();
     if (Object.values(checks).every((r) => r === 'ok')) {
-      return { status: 'ready', checks };
+      return { status: 'ready', checks, redis };
     }
-    return reply.code(503).send({ status: 'not_ready', checks });
+    return reply.code(503).send({ status: 'not_ready', checks, redis });
   });
 }

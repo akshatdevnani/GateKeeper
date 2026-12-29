@@ -14,16 +14,28 @@ Questions a reviewer is likely to ask, with the explanation I should be able to 
 A library must be re-implemented per language and can't enforce shared limits or budgets across apps and replicas. A gateway centralises policy, keys and accounting, at the cost of one network hop — which is why overhead is the headline metric.
 
 **How does the rate limiter stay correct across 3 replicas?**
-One Lua script does refill, check and decrement atomically in Redis, using Redis `TIME` instead of each replica's clock. No read-modify-write race is possible because Redis runs a script without interleaving. _(Add: test setup and result.)_
+One Lua script (`admit.lua`) does refill, check, decrement and the budget reserve atomically in Redis. Time comes from Redis `TIME`, not replica clocks. A tenant's bucket and spend keys share a `{t:<tenant>}` hash tag so one script can touch both (and stays valid on a cluster). Tokens are integer fixed-point (60000 per token) so refill is exact. The script validates first and writes last, so a denial changes nothing. Proof: tests fire 200 parallel admits at burst 10 and exactly 10 pass; 50 parallel reserves of 30 on a 1000 budget admit exactly 33 and spend is 990. End to end, `tests/system` runs 3 real gateway processes on one Redis: 60 concurrent requests round-robin on rpm 60 / burst 10 admit 10 (+ at most 1 per elapsed second of refill), and a 130-micro budget hit by 40 concurrent requests never overspends by more than one reservation, with the Redis counter equal to Postgres `SUM(cost_micros)` after settling.
+
+**Why a Lua script and not MULTI/WATCH or a Postgres transaction?**
+The decision depends on two values (tokens and spend) and must change both or neither. Lua gives that in one round trip with no retry loop. WATCH retries under contention; a Postgres row lock puts a write and a lock on every request, against the overhead budget. Cost: the logic lives in a second language, so it gets its own parity tests against the in-memory `LocalBucket`.
 
 **How do you stop 100 concurrent requests from overspending a budget?**
-Reserve the maximum possible cost (prompt estimate + `max_tokens` × price) in the same atomic script, then reconcile with the real cost. Overspend is bounded by in-flight reservations.
+Reserve the maximum possible cost (prompt estimate × input price + `max_tokens` × output price, maximised over every fallback candidate) in the same atomic script, then reconcile with the real cost. Overspend is bounded by in-flight reservations. Settlement is order-independent: it runs when both the reservation and the actual cost are known, and a client that leaves mid-admission gets its reservation returned. Cost of the approach: pessimistic reserves can deny slightly early near the limit.
 
-**Why can't you fall back mid-stream?**
-The client already has part of an answer from model A; model B can't continue it coherently. So fallback is allowed only before the first byte; afterwards we send an error event.
+**Why can't you fall back mid-stream, and what exactly is "before the first byte"?**
+The client already has part of an answer from model A; model B can't continue it coherently. So an *attempt* includes reading the stream up to the first client-visible event (content, tool call, finish or wanted usage). A role-only chunk doesn't count: if the provider sends a role chunk and dies, we still fall back. That pre-commit data sits in a 64 KiB-capped buffer. After commit we send an error event instead.
 
-**What happens when Redis goes down?**
-Hybrid mode: each replica limits locally at a conservative rate, caches are skipped, and deltas are replayed later. Trade-off: availability over exactness, but spend is still bounded.
+**Why a breaker permit per attempt, and why aren't client aborts counted?**
+A retry must not ride on a stale permit or an old half-open probe, so every real call takes a fresh one; stale results are then harmless. A client hanging up says nothing about the provider, so an abort releases the permit without counting. Otherwise a flaky client could open the breaker for everyone.
+
+**What happens when Redis goes down, and when it comes back?**
+Hybrid mode: each replica uses a local bucket at `rpm / replicas` (and the same for burst) and a budget check from last-known Postgres spend plus local in-flight; reconcile deltas are queued (bounded) for later. On recovery the replica pings, drains the queue and only then goes healthy, so it never admits against a counter missing its own earlier spend. If the spend key is simply missing it is rebuilt from Postgres with `SET NX`. A timed-out call is ambiguous, so we fail closed: spend may be over-counted until the next rebuild, never silently forgiven.
+
+**Why is there no fallback for embeddings?**
+Different embedding models produce different vector spaces and dimensions. Falling back would silently mix them in one index and corrupt search. An outage is surfaced instead, and Gemini is pinned to 768 dimensions to match the pgvector column.
+
+**Why fallback on by default for explicit models?**
+A pinned model with no outage protection defeats the product. The substitute is same-tier, on another provider, and visible in `x-gatekeeper-model`; clients opt out with `x-gatekeeper-fallback: off`.
 
 **How do you know the semantic cache isn't returning wrong answers?**
 A labelled paraphrase set with "near but different" negatives; I report wrong-hit rate next to hit rate at three thresholds. _(Add: numbers and a real wrong hit.)_

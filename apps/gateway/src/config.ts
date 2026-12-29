@@ -18,6 +18,19 @@ function modelList(fallback: string) {
     .refine((m) => m.length > 0, 'must list at least one model');
 }
 
+// Embedding model lists may be empty (a provider with no embeddings simply lists none).
+function optionalModelList(fallback: string) {
+  return z
+    .string()
+    .default(fallback)
+    .transform((s) =>
+      s
+        .split(',')
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0),
+    );
+}
+
 const timerMs = (fallback: number) =>
   z.coerce.number().int().min(1).max(MAX_TIMER_MS).default(fallback);
 
@@ -63,13 +76,39 @@ const configSchema = z.object({
   GROQ_MODELS: modelList('openai/gpt-oss-20b,openai/gpt-oss-120b'),
   OLLAMA_BASE_URL: httpUrl.optional(),
   OLLAMA_MODELS: modelList('llama3.2'),
+  MOCK_EMBEDDING_MODELS: optionalModelList('mock-embed'),
+  MOCKB_BASE_URL: httpUrl.optional(),
+  MOCKB_API_KEY: z.string().min(1).optional(),
+  MOCKB_MODELS: modelList('mock-small,mock-large'),
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_BASE_URL: httpUrl.default('https://generativelanguage.googleapis.com/v1beta/openai/'),
+  GEMINI_MODELS: modelList('gemini-3.1-flash-lite,gemini-3.8-flash'),
+  GEMINI_EMBEDDING_MODELS: optionalModelList('gemini-embedding-001'),
+  ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  ANTHROPIC_BASE_URL: httpUrl.default('https://api.anthropic.com'),
+  ANTHROPIC_MODELS: modelList('claude-haiku-5-5,claude-sonnet-5-6'),
+  OLLAMA_EMBEDDING_MODELS: optionalModelList('nomic-embed-text'),
+  UPSTREAM_DEADLINE_MS: timerMs(60_000),
+  RETRY_MAX: z.coerce.number().int().min(0).max(10).default(2),
+  RETRY_BASE_MS: timerMs(200),
+  RETRY_CAP_MS: timerMs(2000),
+  BREAKER_FAILURES: z.coerce.number().int().min(1).max(1000).default(5),
+  BREAKER_WINDOW_MS: timerMs(30_000),
+  BREAKER_COOLDOWN_MS: timerMs(15_000),
+  REDIS_URL: z.url({ protocol: /^rediss?$/, hostname: z.regexes.hostname }).optional(),
+  REDIS_COMMAND_TIMEOUT_MS: timerMs(100),
+  GATEWAY_REPLICAS: z.coerce.number().int().min(1).max(1000).default(1),
 });
 
 export interface ProviderSettings {
   readonly id: string;
+  /** Wire protocol: OpenAI-compatible passthrough, or the native Anthropic Messages API. */
+  readonly protocol: 'openai' | 'anthropic';
   readonly baseUrl: string;
   readonly apiKey: string | undefined;
   readonly models: readonly string[];
+  /** Upstream names of the embedding models this provider serves (may be empty). */
+  readonly embeddingModels: readonly string[];
 }
 
 export interface DatabaseConfig {
@@ -95,8 +134,21 @@ export interface Config extends DatabaseConfig {
   readonly upstreamHeadersTimeoutMs: number;
   readonly upstreamIdleTimeoutMs: number;
   readonly upstreamTotalTimeoutMs: number;
+  /** Overall budget for starting attempts across retries and fallbacks, per request. */
+  readonly upstreamDeadlineMs: number;
+  readonly retry: { readonly maxRetries: number; readonly baseMs: number; readonly capMs: number };
+  readonly breaker: {
+    readonly failureThreshold: number;
+    readonly windowMs: number;
+    readonly cooldownMs: number;
+  };
   /** Only providers whose required settings are present. */
   readonly providers: readonly ProviderSettings[];
+  /** Absent = local mode: limits are enforced in memory only (per replica, ADR-009). */
+  readonly redisUrl: string | undefined;
+  readonly redisCommandTimeoutMs: number;
+  /** Expected replica count; the degraded local bucket gets rpm / replicas. */
+  readonly gatewayReplicas: number;
 }
 
 export class ConfigError extends Error {
@@ -141,25 +193,61 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (e.MOCK_BASE_URL) {
     providers.push({
       id: 'mock',
+      protocol: 'openai',
       baseUrl: e.MOCK_BASE_URL,
       apiKey: e.MOCK_API_KEY,
       models: e.MOCK_MODELS,
+      embeddingModels: e.MOCK_EMBEDDING_MODELS,
+    });
+  }
+  if (e.MOCKB_BASE_URL) {
+    providers.push({
+      id: 'mockb',
+      protocol: 'openai',
+      baseUrl: e.MOCKB_BASE_URL,
+      apiKey: e.MOCKB_API_KEY,
+      models: e.MOCKB_MODELS,
+      embeddingModels: [],
     });
   }
   if (e.GROQ_API_KEY) {
     providers.push({
       id: 'groq',
+      protocol: 'openai',
       baseUrl: e.GROQ_BASE_URL,
       apiKey: e.GROQ_API_KEY,
       models: e.GROQ_MODELS,
+      embeddingModels: [],
+    });
+  }
+  if (e.GEMINI_API_KEY) {
+    providers.push({
+      id: 'gemini',
+      protocol: 'openai',
+      baseUrl: e.GEMINI_BASE_URL,
+      apiKey: e.GEMINI_API_KEY,
+      models: e.GEMINI_MODELS,
+      embeddingModels: e.GEMINI_EMBEDDING_MODELS,
+    });
+  }
+  if (e.ANTHROPIC_API_KEY) {
+    providers.push({
+      id: 'anthropic',
+      protocol: 'anthropic',
+      baseUrl: e.ANTHROPIC_BASE_URL,
+      apiKey: e.ANTHROPIC_API_KEY,
+      models: e.ANTHROPIC_MODELS,
+      embeddingModels: [],
     });
   }
   if (e.OLLAMA_BASE_URL) {
     providers.push({
       id: 'ollama',
+      protocol: 'openai',
       baseUrl: e.OLLAMA_BASE_URL,
       apiKey: undefined,
       models: e.OLLAMA_MODELS,
+      embeddingModels: e.OLLAMA_EMBEDDING_MODELS,
     });
   }
   return Object.freeze({
@@ -181,6 +269,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     upstreamHeadersTimeoutMs: e.UPSTREAM_HEADERS_TIMEOUT_MS,
     upstreamIdleTimeoutMs: e.UPSTREAM_IDLE_TIMEOUT_MS,
     upstreamTotalTimeoutMs: e.UPSTREAM_TOTAL_TIMEOUT_MS,
+    upstreamDeadlineMs: e.UPSTREAM_DEADLINE_MS,
+    retry: Object.freeze({
+      maxRetries: e.RETRY_MAX,
+      baseMs: e.RETRY_BASE_MS,
+      capMs: e.RETRY_CAP_MS,
+    }),
+    breaker: Object.freeze({
+      failureThreshold: e.BREAKER_FAILURES,
+      windowMs: e.BREAKER_WINDOW_MS,
+      cooldownMs: e.BREAKER_COOLDOWN_MS,
+    }),
     providers: Object.freeze(providers),
+    redisUrl: e.REDIS_URL,
+    redisCommandTimeoutMs: e.REDIS_COMMAND_TIMEOUT_MS,
+    gatewayReplicas: e.GATEWAY_REPLICAS,
   });
 }

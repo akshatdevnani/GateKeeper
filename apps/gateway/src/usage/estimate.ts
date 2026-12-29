@@ -50,6 +50,23 @@ export function estimateInputTokens(messages: unknown): number {
   return charsToTokens(requestChars(messages));
 }
 
+/** Conservative input-token charge per `image_url` part (real cost varies by model and detail). */
+export const IMAGE_TOKENS_ESTIMATE = 1600;
+
+/** Image tokens for budget reservation only; usage estimates after an abort stay text-only. */
+export function estimateImageTokens(messages: unknown): number {
+  if (!Array.isArray(messages)) return 0;
+  let images = 0;
+  for (const message of messages as unknown[]) {
+    const content = isRecord(message) ? message['content'] : undefined;
+    if (!Array.isArray(content)) continue;
+    for (const part of content as unknown[]) {
+      if (isRecord(part) && part['type'] === 'image_url') images++;
+    }
+  }
+  return images * IMAGE_TOKENS_ESTIMATE;
+}
+
 /** Characters of generated text in one parsed stream chunk (first choice delta). */
 export function deltaChars(chunk: Record<string, unknown>): number {
   const choices = chunk['choices'];

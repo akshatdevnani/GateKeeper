@@ -52,6 +52,23 @@ Index: `(tenant_id)`.
 
 Migration `0002_seed_model_prices.sql` seeds list prices (Groq gpt-oss-20b/120b, fake `mock-small`/`mock-large`, free `ollama/llama3.2`) dated 2026-01-01; later changes are new dated rows via `pnpm admin price:set` (ADR-025). `model` is the upstream model name (no provider prefix).
 
+Migration `0004_week2_prices.sql` (`ON CONFLICT DO NOTHING`, micro-dollars per Mtok: input / output / cached input) adds the Week 2 catalogue, all dated 2026-01-01 unless noted:
+
+| Provider / model | Input | Output | Cached input |
+|---|---|---|---|
+| `gemini/gemini-3.1-flash-lite` | 250000 | 1500000 | 25000 |
+| `gemini/gemini-3.8-flash` | 750000 | 3750000 | 75000 |
+| `gemini/gemini-3.8-flash` from 2027-01-01T00:00:00Z | 1500000 | 7500000 | 150000 |
+| `gemini/gemini-embedding-001` | 150000 | 0 | 0 |
+| `anthropic/claude-haiku-5-5` | 100000 | 500000 | 10000 |
+| `anthropic/claude-sonnet-5-6` | 2000000 | 10000000 | 100000 |
+| `mockb/mock-small` | 1000000 | 2000000 | 500000 |
+| `mockb/mock-large` | 5000000 | 10000000 | 2500000 |
+| `mock/mock-embed` | 100000 | 0 | 0 |
+| `ollama/nomic-embed-text` | 0 | 0 | 0 |
+
+The boot price guard also covers embedding models. The gateway and routing read these prices (`gk/cheap` sorts by input + output) and the budget reserve uses them.
+
 PK `(provider, model, effective_from)`; migration 0003 adds `CHECK (effective_from = date_trunc('milliseconds', effective_from))` because the price book and CLI hold JS `Date`s (the CLI rejects more than 3 fractional digits). Price for a request = latest row with `effective_from <= ts`; held in memory and refreshed periodically. Every routable model must have a price, checked at boot.
 
 ### usage (range-partitioned by month on `ts`)
@@ -102,7 +119,10 @@ Indexes: HNSW `(embedding vector_cosine_ops)`, btree `(tenant_id, model, sys_has
 
 | Key | Type | TTL | Purpose |
 |---|---|---|---|
-| `gk:{t:<tenant>}:rl:<key_id>` | hash `{tokens, ts}` | ~2 × full refill | token bucket |
-| `gk:{t:<tenant>}:bud:<yyyymm>` | hash `{spent, reserved}` | 40 days | budget |
-| `gk:{t:<tenant>}:c:<sha256>` | string (compressed JSON) | configurable | exact cache |
+| `gk:{t:<tenant>}:rl:<key_id>` | hash `{tokens, ts_ms}`; `tokens` in fixed-point units (1 token = 60000) | time to full refill + 1 s, minimum 60 s | token bucket |
+| `gk:{t:<tenant>}:spend:<yyyymm>` | integer string (micro-dollars, reserved + settled) | ≈ 35 days | monthly budget counter; month from the request-start UTC timestamp |
+| `gk:{<scope>}:sw:<name>` | hash `{w, cur, prev}` | 2 × window | sliding-window counter (implemented, wired in Week 4) |
+| `gk:{t:<tenant>}:c:<sha256>` | string (compressed JSON) | configurable | exact cache (Week 3) |
 | `gk:sf:<sha256>` | string | request deadline | optional singleflight lock |
+
+A missing `spend` key is never created from a delta: `admit.lua` returns `missing_spend`, the gateway rebuilds it with `SELECT COALESCE(SUM(cost_micros),0) FROM usage` for the tenant and month and seeds it with `SET NX EX`, then retries once (ADR-033). Tenant and key ids may not contain braces or whitespace. Scripts read time with Redis `TIME`.

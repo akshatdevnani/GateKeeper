@@ -25,7 +25,7 @@ async function models(env: Record<string, string>): Promise<string[]> {
   for (const m of body.data) {
     expect(m.object).toBe('model');
     expect(m.created).toBe(1_700_000_000);
-    expect(m.owned_by).toBe(m.id.split('/')[0]);
+    expect(m.owned_by).toBe(m.id.startsWith('gk/') ? 'gatekeeper' : m.id.split('/')[0]);
   }
   return body.data.map((m) => m.id);
 }
@@ -68,14 +68,21 @@ describe('GET /v1/models', () => {
     expect(await models({})).toEqual([]);
   });
 
-  it('lists only enabled providers with prefixed ids', async () => {
+  it('lists only enabled providers with prefixed ids, then the aliases', async () => {
+    const aliases = ['gk/cheap', 'gk/fast', 'gk/smart'];
     expect(await models({ MOCK_BASE_URL: 'http://127.0.0.1:1/v1', GROQ_API_KEY: 'k' })).toEqual([
       'mock/mock-small',
       'mock/mock-large',
+      'mock/mock-embed',
       'groq/openai/gpt-oss-20b',
       'groq/openai/gpt-oss-120b',
+      ...aliases,
     ]);
-    expect(await models({ OLLAMA_BASE_URL: 'http://127.0.0.1:1/v1' })).toEqual(['ollama/llama3.2']);
+    expect(await models({ OLLAMA_BASE_URL: 'http://127.0.0.1:1/v1' })).toEqual([
+      'ollama/llama3.2',
+      'ollama/nomic-embed-text',
+      ...aliases,
+    ]);
   });
 });
 

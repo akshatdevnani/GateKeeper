@@ -21,6 +21,7 @@ load/results
 docs
 tests/**
 !tests/compat/package.json
+!tests/system/package.json
 *.md
 Dockerfile
 .dockerignore

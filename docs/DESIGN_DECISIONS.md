@@ -41,6 +41,14 @@ Each Architecture Decision Record captures one decision: its context, the altern
 | 023 | Streaming proxy: parse every event, forward raw bytes, commit on first visible event | Accepted |
 | 024 | Auth, API keys and migrations | Accepted |
 | 025 | Usage rows, cost and pricing | Accepted |
+| 026 | SDK compatibility is tested black-box | Accepted |
+| 027 | Container images and zero-key compose | Accepted |
+| 028 | Ship #1 deployment: Render Blueprint + Neon direct connection | Accepted |
+| 029 | Provider translation at the adapter boundary; Anthropic mapping | Accepted |
+| 030 | Retries, breaker and fallback: parameters and commit point | Accepted |
+| 031 | Routing: plans, aliases and tiers | Accepted |
+| 032 | Embeddings: no cross-model fallback; Gemini at 768 dimensions | Accepted |
+| 033 | Rate limiter and budgets: Lua, fixed point, rebuild, degraded mode | Accepted |
 
 ---
 
@@ -132,7 +140,7 @@ Row types are maintained by hand; integration tests catch drift.
 Query count grows enough that typing errors recur.
 
 ## ADR-007: Redis Lua — token bucket + budget reserve/reconcile in one script
-- Status: Accepted · Date: 2026-11-29
+- Status: Accepted (implementation details refined by [ADR-033](#adr-033-rate-limiter-and-budgets-lua-fixed-point-rebuild-degraded-mode): integer fixed-point bucket, reconcile is its own script) · Date: 2026-11-29
 ### Context
 Limits must hold across 3 replicas; budgets must not be overspent by concurrent requests.
 ### Decision
@@ -163,7 +171,7 @@ Sub-micro-dollar rounding (documented rounding rule).
 Never for this project.
 
 ## ADR-009: Hybrid behaviour when Redis is down
-- Status: Accepted · Date: 2026-11-29
+- Status: Accepted (details superseded by [ADR-033](#adr-033-rate-limiter-and-budgets-lua-fixed-point-rebuild-degraded-mode): local limits also divide `burst`, recovery drains the replay queue before going healthy, `/readyz` reports `redis`) · Date: 2026-11-29
 ### Context
 Fail-closed protects money but makes Redis a single point of failure; fail-open keeps apps running but removes all limits.
 ### Decision
@@ -222,7 +230,7 @@ The README must report the wrong-hit rate because semantic caching is on by defa
 A tenant reports a wrong semantic hit → raise threshold or make semantic opt-in.
 
 ## ADR-013: Resilience — retries, per-replica breaker, fallback before first byte
-- Status: Accepted · Date: 2026-11-29
+- Status: Accepted (parameters made concrete, and fallback widened to 401/403/404, by [ADR-030](#adr-030-retries-breaker-and-fallback-parameters-and-commit-point)) · Date: 2026-11-29
 ### Context
 Providers time out, rate-limit and fail. Once bytes reach the client, a different model can't continue the same answer.
 ### Decision
@@ -250,7 +258,7 @@ A hard crash loses ≤ ~1 s of rows; Redis spend counters are already updated, s
 Usage rows drive customer billing (→ Redis Stream or outbox).
 
 ## ADR-015: In-process auth cache with 30 s TTL
-- Status: Accepted · Date: 2026-11-29
+- Status: Accepted (the Week 2 pub/sub invalidation was not built; the 30 s lag also applies to budget changes) · Date: 2026-11-29
 ### Context
 A Postgres lookup per request (especially to Neon over the network) would consume most of the overhead budget.
 ### Decision
@@ -503,3 +511,143 @@ Images are about 260 MB (mostly the Node base). The seed key changes on every `u
 Cold starts (spin-down after 15 minutes idle, about a minute to wake), a single replica and Neon free-tier limits are listed in LIMITATIONS. Secrets live only in Render's dashboard.
 ### Revisit when
 Uptime matters (paid instance) or Upstash lands (Week 2; add its URL to the Blueprint).
+
+## ADR-029: Provider translation at the adapter boundary; Anthropic mapping
+- Status: Accepted · Date: 2026-12-29
+### Context
+Clients speak the OpenAI format. Anthropic's Messages API has a different request shape (top-level `system`, content blocks, `tool_use`) and typed SSE events. Something has to translate, and it must keep TTFT.
+### Decision
+- Every `ProviderAdapter` (`chat()`, optional `embeddings()`) takes an OpenAI-format body and returns an OpenAI-format response. The gateway pipeline never sees a provider-native shape.
+- OpenAI-compatible providers stay raw byte passthrough (ADR-023). Anthropic is re-serialised event by event as it arrives, so TTFT is preserved. It reuses `SseParser` from `@gatekeeper/sse-proxy`.
+- **Request:** `system`/`developer` messages → top-level `system` (joined with `\n\n`); `image_url` `data:` URL → base64 image block, http(s) URL → URL image block, any other part type → local 400; assistant `tool_calls` → `tool_use` (invalid JSON arguments → local 400); `role:"tool"` → `tool_result` in a user turn; same-role turns are merged (Anthropic needs alternation) with `tool_result` blocks first; `tools[].function` → `{name, description, input_schema}`; `tool_choice` auto/none/required/`{function}` → auto/none/any/tool, and `parallel_tool_calls:false` → `disable_parallel_tool_use` (dropped when there are no tools); `max_completion_tokens` wins over `max_tokens` (fallback 1024; the gateway always sets one); `stop` → `stop_sequences`; `temperature` clamped to [0,1]; `top_p` passed; `user` → `metadata.user_id`.
+- **Dropped parameters** (exported as `DROPPED_OPENAI_PARAMS`): `logprobs`, `top_logprobs`, `presence_penalty`, `frequency_penalty`, `logit_bias`, `seed`, `response_format`, `n`, `functions`, `function_call`, `modalities`, `audio`, `store`, `prediction`, `service_tier`. `stream_options` is consumed locally. Because `response_format` is dropped, Anthropic models have no `json` capability and are never picked for JSON requests.
+- **Response:** text blocks are concatenated (null if none); `tool_use` → `tool_calls`; thinking blocks are dropped. Stop reasons: `end_turn`/`stop_sequence`/`pause_turn`/unknown → `stop`; `max_tokens`/`model_context_window_exceeded` → `length`; `tool_use` → `tool_calls`; `refusal` → `content_filter`. `prompt_tokens = input + cache_read + cache_creation`, `cached_tokens = cache_read`. The id is `chatcmpl-<msgid>`.
+- **Stream:** `message_start` → role chunk; `tool_use` block → `tool_calls[{index:k}]` with a running tool index; `input_json_delta` → argument fragments (a tool_use with no deltas emits its initial `input`, or `{}`, at `content_block_stop`); `message_delta` → finish chunk; `message_stop` → usage-only chunk (`choices:[]`) only when `include_usage` was set, then `[DONE]`. `ping` and thinking deltas are ignored. An error event becomes an OpenAI-shaped error event with no `[DONE]`; a missing `message_stop` gives `upstream_stream_truncated`; bad JSON gives `upstream_bad_event`. The 30 s idle timeout applies to raw upstream reads, so pings count as activity.
+- Status 529 (overloaded) is retryable (ADR-030).
+- The adapter is fixture-only: there is no Anthropic key (ADR-018).
+### Alternatives
+- **Translate in the gateway pipeline:** couples the pipeline to every provider's shape and makes the "packages must not import apps" boundary pointless. Rejected.
+- **An internal canonical format:** a third shape to maintain and test, with two translations per provider. Rejected; OpenAI is already the canonical external format.
+- **Clients speak Anthropic for Anthropic models:** breaks the drop-in OpenAI-SDK requirement.
+- **A third-party SDK or translation library:** hides the core learning goal and adds a dependency; the mapping is small.
+### Consequences
+Anthropic streams are re-serialised (a little CPU per event, no added buffering). Unsupported parameters are silently dropped, which is documented in the package README and LIMITATIONS. Translation bugs can only be found with fixtures until a real key exists.
+### Revisit when
+An Anthropic key is available (run the live compat test), or clients depend on a dropped parameter.
+
+## ADR-030: Retries, breaker and fallback: parameters and commit point
+- Status: Accepted · Date: 2026-12-29 · Makes [ADR-013](#adr-013-resilience--retries-per-replica-breaker-fallback-before-first-byte) concrete
+### Context
+ADR-013 fixed the shape (2 retries, per-provider breaker, fallback before the first byte). Week 2 needs real numbers and a precise definition of "before the first byte" for streams.
+### Decision
+- **Retries** (`withRetries`, in `packages/providers`): `RETRY_MAX=2` (3 calls per candidate), `RETRY_BASE_MS=200`, `RETRY_CAP_MS=2000`. Wait before retry *n* is `random() × min(cap, base × 2^(n-1))` (full jitter), raised to `Retry-After` when that is longer. If the wait would pass the deadline the last error is returned; no attempt starts after the deadline. The sleep is abortable. `UPSTREAM_DEADLINE_MS=60000` bounds *starting* attempts across retries and fallbacks.
+- **Retryable:** network error, timeout, HTTP 408, 409, 425, 429, 500, 502, 503, 504, 529. Never retried: 400, 401, 403, 404, 413, 422 and other 4xx. An abort stops immediately.
+- **Breaker** (hand-written, per provider, per replica, in memory): opens after `BREAKER_FAILURES=5` counted failures within `BREAKER_WINDOW_MS=30000`; after `BREAKER_COOLDOWN_MS=15000` it is half-open and allows exactly one probe. Probe success closes it; probe failure re-opens with a fresh cooldown; a non-counting outcome only frees the probe slot. Counted failures: network, timeout, 429, 5xx (incl. 529). 4xx and aborts are not counted.
+- **A fresh breaker permit per real call.** Permits make stale results harmless (only failures while closed count, only the live probe permit moves half-open). A retry never rides on an earlier permit; if the breaker denies a retry mid-candidate, the candidate's last real failure is kept as the error. **Client aborts are never counted:** the outcome is `ignored` and the permit released.
+- **Fallback** (`shouldFallback`): network, timeout, 401, 403, 404, 408, 409, 425, 429 and ≥500 move to the next candidate (401/403/404 mean *this provider's* key or model is misconfigured, not that the request is bad). Never for 400, 413, 422 or aborts. At most `MAX_CANDIDATES=4`.
+- **An attempt includes the pre-commit stream.** For `stream:true`, an attempt does not end at the response headers; it ends when the first client-visible event is read. Committing events: a content/reasoning/tool_call delta, a `finish_reason` chunk, `[DONE]`, or a usage-only chunk the client asked for. **Role-only chunks do not commit** and are buffered, so a provider that sends a role chunk and then dies still falls back. A usage-only chunk the client did not ask for is held (latest only); comments and heartbeats are dropped before commit. An error event before output, an empty 200 stream and non-JSON data all count as network errors (retryable). A non-stream attempt includes reading and JSON-checking the whole body.
+- **Pre-commit buffer cap:** `MAX_PENDING_CHARS = 64 KiB`. Exceeding it throws a 413 `UpstreamError`, which is neither retried nor failed over (surfaces as 502).
+- After commit there is no fallback: the client gets an `upstream_stream_error` event and the stream closes.
+- `attempts` in the usage row is the number of real upstream calls; `fallback` is true when the served candidate index is > 0; `route` is what the client asked for. Responses carry `x-gatekeeper-provider` and `x-gatekeeper-model` (the public id actually served).
+- If every candidate is skipped by an open breaker: 503 `all_providers_unavailable` with `retry-after: 1`.
+- **Error mapping** when nothing serves: timeout → 504 `upstream_timeout`; network → 502 `upstream_error`; 400/422 → 400 `upstream_invalid_request` (sanitised); 401/403 → 502 `upstream_auth_error`; 404 → 502 `upstream_model_not_found`; 429 → 503 `upstream_rate_limited` (retry-after forwarded); other → 502 `upstream_error`; abort → 499 `client_closed_request`.
+### Alternatives
+- **`opossum`:** as in ADR-013, hand-written for the learning goal and to get permit semantics.
+- **Breaker state in Redis (shared):** one view across replicas, but every call depends on Redis and the breaker must work when Redis is down. Rejected; per-replica opens are fast enough.
+- **Retrying 401/403/404:** the same key hits the same answer. Rejected for retries; allowed for fallback only.
+- **Commit on the first byte, whatever it is:** simpler, but a role chunk followed by a failure would give the client a dead stream with no fallback. Rejected.
+- **Unbounded pre-commit buffering:** a slow-to-start provider could pin memory. The 64 KiB cap bounds it.
+- **Counting client aborts as failures:** a flaky client would open the breaker for everyone. Rejected.
+- **Hedged requests:** doubles spend for tail latency; out of scope.
+### Consequences
+Worst case for one request is 4 candidates × 3 calls inside the 60 s start deadline. SDK retries stack on top (LIMITATIONS). Breaker state resets on restart.
+### Revisit when
+Per-replica breakers cause visible flapping with many replicas (→ shared state), or hedging is wanted for tail latency.
+
+## ADR-031: Routing: plans, aliases and tiers
+- Status: Accepted · Date: 2026-12-29
+### Context
+Aliases (`gk/cheap`, `gk/fast`, `gk/smart`) must resolve through a policy that respects cost, latency, capability and the tenant's tier, and explicit models should still survive a provider outage.
+### Decision
+- **Plans are code** (`plans.ts`, keyed by `tenants.plan`):
+
+| Plan | default `max_tokens` | max `max_tokens` | Tiers |
+|---|---|---|---|
+| free | 1024 | 4096 | small |
+| demo | 512 | 1024 | small |
+| pro | 2048 | 16384 | small, large |
+| internal | 4096 | 32768 | small, large |
+
+- `max_completion_tokens` wins over `max_tokens`; the value must be a positive integer ≤ the plan max, else 400 `invalid_request_body` (`param: max_tokens`). Absent or null → the plan default is both reserved and sent upstream (ADR-019).
+- **Model metadata** (`models.ts`): tier plus capabilities (tools, json, vision). Small: `mockb/mock-small`, `groq/openai/gpt-oss-20b`, `gemini/gemini-3.1-flash-lite`, `anthropic/claude-haiku-5-5`. Large: `mockb/mock-large`, `groq/openai/gpt-oss-120b`, `gemini/gemini-3.8-flash`, `anthropic/claude-sonnet-5-6`. Anthropic has no `json`; Groq has no vision; unknown models are small with no capabilities. Needs (tools, `response_format` json, image parts) are read from the request body.
+- **Aliases** appear in `/v1/models` (`owned_by: gatekeeper`) when a chat model exists. `gk/cheap`: capable, allowed chat models by blended price (input + output micros per Mtok). `gk/fast`: by per-replica EWMA of time-to-first-byte (alpha 0.2, updated on successful attempts), unknown last, ties by price. **`gk/smart` is strict:** if the plan allows any capable large model, only large models are candidates; small ones only when the plan has none (free, demo).
+- **Explicit model:** candidates are `[requested]` plus same-tier models on *other providers* that satisfy the request's needs and the plan, cheapest first. The requested model is never capability-filtered (the client asked for it). **Fallback is on by default;** the request header `x-gatekeeper-fallback: off` pins the request to the requested model.
+- **Errors:** 404 `model_not_found`; 400 `model_not_chat`; 403 `model_not_allowed` (`permission_error`; tier not on the plan); 400 `no_capable_model` (alias with no candidate).
+- Prices come from migration 0004 plus earlier rows; a missing price sorts last, and the boot guard refuses unpriced catalogue models.
+### Alternatives
+- **Plans in the database:** a migration and an admin surface for four rows that change with releases. Revisit when tenants need custom limits.
+- **A tier chosen per request:** lets a free tenant ask for the expensive model; the plan decides instead.
+- **Weighted or cost-aware routers:** hard to explain and test; sorting by one key is predictable.
+- **Fixed fallback chains per model:** stale as the catalogue changes; derived chains stay consistent.
+- **Cross-tier fallback for explicit models:** silently changes quality and cost. Rejected.
+- **Opt-in fallback for explicit models:** safer for model purity, but a pinned model then has no outage protection, which is the product's point. The header is the opt-out.
+- **Shared EWMA in Redis:** a Redis call on the routing path. Rejected; per-replica EWMA is cheap and good enough.
+### Consequences
+An explicit request can be served by a different (same-tier, cheaper-first) model, visible in `x-gatekeeper-model` and `fallback=true`, and the budget reserve is the max over all candidates (ADR-033). `gk/smart` can cost more than a client expects on `pro`. The response body's `model` is not rewritten; the header carries the public id.
+### Revisit when
+Tenants need custom plans, or EWMA divergence between replicas matters.
+
+## ADR-032: Embeddings: no cross-model fallback; Gemini at 768 dimensions
+- Status: Accepted · Date: 2026-12-29
+### Context
+`POST /v1/embeddings` is needed by later RAG projects. Embedding vectors from different models live in different spaces and dimensions.
+### Decision
+- Accepts `model` (string), `input` (non-empty string, array of strings, array of ints, or array of int arrays), `encoding_format` float|base64 and `dimensions` (int ≥ 1). Only `kind: embedding` models resolve: unknown → 404 `model_not_found`; a chat model, or a provider without `embeddings()` (Anthropic) → 400 `model_not_embedding`. Chat requests for an embedding model give 400 `model_not_chat`.
+- Embeddings get auth, rate limit and budget admission (reserve = estimated input tokens × input price, no output), retries and the per-provider breaker, but **no routing and no cross-model fallback**. If the model's provider is down, the client gets the error (503 `all_providers_unavailable` when the breaker is open).
+- **Gemini** requests get `dimensions: 768` when the client sends none (`GEMINI_DEFAULT_DIMENSIONS=768`), matching the 768-dim `semantic_cache.embedding` column (ADR-011). An explicit value is kept.
+- Usage rows: `output_tokens` 0, input from `usage.prompt_tokens` (else `total_tokens`), `route` = requested model, `fallback` false. Responses carry `x-gatekeeper-provider`, `x-gatekeeper-model` and `x-ratelimit-*`. Not cached.
+- Catalogue: `MOCK_EMBEDDING_MODELS=mock-embed`, `GEMINI_EMBEDDING_MODELS=gemini-embedding-001`, `OLLAMA_EMBEDDING_MODELS=nomic-embed-text`. The mock-provider serves deterministic, hash-seeded, unit-length vectors (768 dims by default) with the same fault knobs.
+### Alternatives
+- **Fallback to another embedding model:** mixes vector spaces in one index and silently corrupts search. Rejected.
+- **Re-embedding or normalising across models:** impossible without the source text per model, and spaces are not comparable.
+- **Truncating dimensions to match:** only valid for Matryoshka-trained models, and still a different space.
+### Consequences
+An embedding outage is visible to the client instead of hidden. Clients choosing a model own the dimension contract.
+### Revisit when
+A second embedding model is indexed in parallel (new column and re-embedding, as ADR-011 requires).
+
+## ADR-033: Rate limiter and budgets: Lua, fixed point, rebuild, degraded mode
+- Status: Accepted · Date: 2026-12-29 · Refines ADR-007 and ADR-009
+### Context
+Limits and monthly budgets must stay exact with 3 replicas, survive Redis loss, and not depend on any replica's clock.
+### Decision
+- **Keys and hash tags:** bucket `gk:{t:<tenant>}:rl:<keyId>` (hash `tokens`, `ts_ms`; TTL = time to full refill + 1 s, minimum 60 s); spend `gk:{t:<tenant>}:spend:<YYYYMM>` (integer micros, TTL ≈ 35 days); sliding window `gk:{<scope>}:sw:<name>` (hash `w`, `cur`, `prev`; TTL 2× window). The `{t:<tenant>}` tag keeps a tenant's bucket and spend in one slot so one script can touch both. Ids may not contain braces or whitespace.
+- **Time:** the script reads Redis `TIME`; replicas' clocks are never used. The saved timestamp is `max(previous, now)`.
+- **Fixed point:** 1 token = 60000 units, so a refill is exactly `elapsed_ms × rpm` units with no rounding. `LocalBucket` uses the same arithmetic and returns identical decisions. rpm, burst and cost must be integers; burst and cost ≤ 2^53/60000.
+- **`admit.lua` order:** validate everything (no writes); a missing spend key returns `missing_spend` (−1) and changes nothing; refill; `tokens < cost` → deny `rate`; `spent + reserve > budget` → deny `budget`; only then `HSET`, `PEXPIRE`, `INCRBY`, `EXPIRE`. So a rate-limited request burns no budget and a budget-denied request burns no token. It returns `{code, reason, remaining, retry_after_ms, reset_ms, spent_after}`.
+- **`reconcile.lua`** applies a signed delta and returns the new total, or nil when the key is missing (never creates a key from a delta, which would hide the rebuild).
+- **Rebuild:** on `missing_spend` the gateway sums the month from Postgres `usage`, seeds with `SET NX EX` (a concurrent seeder wins), drops queued deltas for that tenant and month (Postgres already has those rows), and retries admit once. Rebuilds are single-flight per key.
+- **Reserve then reconcile:** the reserve is `ceil(prompt_tokens × input_price + max_tokens × output_price)`, **maximised over all candidates** (a fallback may switch model); cached-input discounts are ignored; a missing price counts as 0 (the boot guard prevents it). Prompt tokens are a `chars/4` estimate plus images and tools JSON. Embeddings reserve the prompt estimate only. `settle(reservation, actual)` applies `actual − reserved`; a failed request releases the whole reservation.
+- **Settlement placement:** `onUsageRecorded` runs exactly once per authenticated request, from the usage emit. Settlement is **order-independent**: it happens when both the reservation and the cost are known, whichever comes last. If the client left while admission was still running, the reservation is returned with 0 and the request ends with 499 `client_closed_request`; the disconnect listener is registered before admission.
+- **Month key** comes from the request-start timestamp (`scope.ts`), so a request never straddles two months; reconcile uses the reserved month. The budget 429's `Retry-After` is the seconds to the next UTC month (≥ 1).
+- **Local and degraded mode:** used when `REDIS_URL` is unset (`disabled`, boot warning `redis_disabled`) or Redis is down, a call fails or times out (`degraded`). A `LocalBucket` per key at `max(1, floor(rpm / GATEWAY_REPLICAS))` and `max(1, floor(burst / GATEWAY_REPLICAS))`. The budget check is last-known spend plus local in-flight reservations; the baseline comes from Postgres, retried at most every 5 s, and until it is known the view is provisional (`local actual + in-flight`, may under-count). Caches are skipped (ADR-009). A local reservation never reached Redis, so settling sends Redis the full actual cost.
+- **Replay queue:** reconcile deltas are coalesced per tenant and month, bounded at 10,000 (drop-oldest with a warning).
+- **Recovery:** a `ready` event or a 2 s maintenance timer starts a single-flight `recover()`: `ping`, then drain the replay queue, and only then mark healthy. A recovered replica therefore never admits against a counter missing its own earlier spend. Local in-flight reservations at the handoff were never seen by Redis, so they are ignored for as long as those requests run (seconds).
+- **ioredis:** `lazyConnect`, `enableOfflineQueue:false`, `autoResendUnfulfilledCommands:false`, `maxRetriesPerRequest:1`, `commandTimeout=REDIS_COMMAND_TIMEOUT_MS` (100), `connectTimeout` 2000, retry `min(times×200, 2000)`.
+- **Ambiguous timeouts are fail-closed:** a timed-out admit or reconcile may or may not have run. No reservation ids are used, so spend may be over-counted until the next rebuild; a timed-out reconcile may double-apply or lose a delta.
+- **429 shapes:** rate → `rate_limit_error` / `rate_limit_exceeded`; budget → `insufficient_quota` / `budget_exceeded`. Both carry `retry-after` (integer seconds, ceil, ≥ 1) and `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests` (≥ 0), `x-ratelimit-reset-requests` (e.g. `1.5s`). The same three headers are on success responses, streamed and not. Rejected requests get a usage row (`rejected`, 429).
+- `/readyz` reports `redis: ok|degraded|disabled` informationally and never fails on Redis; Redis errors never reach the client.
+- The sliding-window script is implemented and tested but not wired until Week 4 (per-IP demo limit).
+### Alternatives
+- **Postgres ledger on the hot path:** exact but adds a write and a lock per request, against the overhead budget.
+- **Post-hoc budget check:** concurrent requests overspend by their combined cost. Rejected (ADR-007).
+- **Reservation ids for idempotent reconcile:** removes the double-apply window but needs per-request state in Redis and a sweeper. Rejected; fail-closed over-count is bounded and self-heals.
+- **Fail-open or fail-closed when Redis is down:** ADR-009 chose hybrid.
+- **Bare `INCRBY` reconcile:** recreates an expired key from a delta and under-counts. Rejected.
+- **Each replica's own clock:** skew breaks refill. Rejected; `TIME` in the script.
+- **Float tokens:** drift and replica/local divergence. Rejected for integer units.
+- **Sliding-window log, GCRA:** see ADR-007; the sliding window counter exists for per-IP limits.
+### Consequences
+Tested concurrency: 200 parallel admits on burst 10 allow exactly 10; 50 reserves of 30 on budget 1000 allow exactly 33 (spend 990). Small accuracy windows are listed in LIMITATIONS (usage rows batched for ~1 s at rebuild, local in-flight at handoff, ambiguous timeouts). Budget changes reach the limiter through the 30 s auth cache (ADR-015).
+### Revisit when
+Redis Cluster is used (slot placement of the tag) or billing needs exact reconciliation (→ reservation ids).

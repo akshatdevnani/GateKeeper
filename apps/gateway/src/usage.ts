@@ -34,12 +34,18 @@ export interface UsageRecord {
   overhead_ms: number;
   client_aborted: boolean;
   error_code: string | null;
+  /** Upstream calls made across all retries and candidates (0 when none was made). */
+  attempts: number;
+  /** True when the response came from a candidate other than the first. */
+  fallback: boolean;
 }
 
 export interface UsageDeps {
   log: FastifyBaseLogger;
   writer?: Pick<UsageWriter, 'enqueue'> | undefined;
   prices?: Pick<PriceBook, 'lookup'> | undefined;
+  /** Log message for the per-request record; defaults to `chat completed`. */
+  message?: string | undefined;
 }
 
 const MAX_INT4 = 2_147_483_647;
@@ -88,11 +94,12 @@ function costOf(deps: UsageDeps, record: UsageRecord): bigint {
 }
 
 /**
- * One record per authenticated chat request: a log line plus a usage row queued for the batched
+ * One record per authenticated request: a log line plus a usage row queued for the batched
  * writer. Never throws and never awaits, so accounting cannot fail or slow a request.
- * Never put prompts, completions or keys in a record.
+ * Returns the cost it computed (the same value the row carries), so the caller can reconcile a
+ * budget reservation against it. Never put prompts, completions or keys in a record.
  */
-export function recordUsage(deps: UsageDeps, record: UsageRecord): void {
+export function recordUsage(deps: UsageDeps, record: UsageRecord): bigint {
   let cost = 0n;
   try {
     cost = costOf(deps, record);
@@ -101,8 +108,8 @@ export function recordUsage(deps: UsageDeps, record: UsageRecord): void {
   }
   const { ts, row_uid, request_id, route, ...logFields } = record;
   // Decimal string: JSON has no bigint, and a Number would lose digits above 2^53.
-  deps.log.info({ ...logFields, cost_micros: cost.toString() }, 'chat completed');
-  if (!deps.writer) return;
+  deps.log.info({ ...logFields, cost_micros: cost.toString() }, deps.message ?? 'chat completed');
+  if (!deps.writer) return cost;
   const row: UsageRow = {
     ts,
     row_uid,
@@ -122,10 +129,11 @@ export function recordUsage(deps: UsageDeps, record: UsageRecord): void {
     overhead_ms: toInt(record.overhead_ms),
     status: record.http_status,
     cache: null,
-    fallback: false,
-    attempts: 1,
+    fallback: record.fallback,
+    attempts: record.attempts,
     client_aborted: record.client_aborted,
     error_code: record.error_code,
   };
   deps.writer.enqueue(row);
+  return cost;
 }

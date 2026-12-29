@@ -140,6 +140,7 @@ pnpm lint                    # ESLint, type-aware
 pnpm typecheck               # tsc --noEmit for root config + every workspace package
 pnpm test                    # Vitest, all workspaces (integration tests need `docker compose up -d postgres redis`; each file uses a throwaway gk_test_* database)
 pnpm test:compat             # black-box: official openai SDK vs real gateway + mock-provider processes (needs docker Postgres)
+pnpm test:system             # multi-process: 3 gateways share one rate limit/budget; fallback + chaos (needs docker Postgres + Redis; uses Redis DB 15)
 pnpm test:compat:live        # opt-in: 2 tiny requests to Groq free tier via the gateway (loads .env; sets GK_LIVE=1)
 pnpm db:migrate              # apply db/migrations/*.sql (also runs at gateway boot unless MIGRATE_ON_BOOT=false)
 pnpm db:seed                 # local-dev tenant + a NEW internal key printed once (refuses NODE_ENV=production)
@@ -157,21 +158,21 @@ TypeScript rules that follow from native type stripping (ADR-020): no `enum`, `n
 
 ## Plan: 4 weeks, ship something live every Sunday (tick when done and verified)
 **Week 1: streaming MVP**
-- [ ] Scaffold the pnpm monorepo, TypeScript strict config, ESLint/Prettier, Vitest, docker-compose and GitHub Actions CI (lint, typecheck, test)
+- [x] Scaffold the pnpm monorepo, TypeScript strict config, ESLint/Prettier, Vitest, docker-compose and GitHub Actions CI (lint, typecheck, test)
 - [x] `mock-provider`: OpenAI-compatible responses, configurable latency, errors and timeouts, slow streams
 - [x] `POST /v1/chat/completions` (stream and non-stream) through to Ollama/Groq; `GET /v1/models`; client abort cancels upstream (verified live on Groq; Ollama untested)
 - [x] Tenants and hashed API keys, an admin endpoint/CLI to create keys, `401` handling
 - [x] Usage rows with tokens, cost, TTFT, latency and overhead
 - [x] Integration test: the official `openai` SDK works by changing only `baseURL`
 - [x] `docker compose up` runs the gateway, mock-provider and databases with **zero API keys**, so reviewers can try it locally
-- [ ] Ship #1: gateway on Render + Neon; README quick-start; short post (see Showcase)
+- [x] Ship #1: gateway on Render + Neon; README quick-start; short post (see Showcase) (live at https://gatekeeper-gateway-tdte.onrender.com; post still to do)
 
 **Week 2: reliability and limits**
-- [ ] `packages/providers`: OpenAI-compatible and Anthropic adapters, including streaming and tool-call translation
-- [ ] Timeouts, retries (backoff + full jitter, `Retry-After`), circuit breaker per provider, fallback chain (before first byte only)
-- [ ] Routing policies and `gk/*` aliases; `POST /v1/embeddings`
-- [ ] `packages/ratelimit`: token bucket + sliding window in Lua; monthly $ budgets with reserve and reconcile; `429` + headers
-- [ ] Tests: 3 gateway instances share one limit without over-admitting; a mock-provider outage triggers fallback
+- [x] `packages/providers`: OpenAI-compatible and Anthropic adapters, including streaming and tool-call translation (Anthropic verified against fixtures only, ADR-018)
+- [x] Timeouts, retries (backoff + full jitter, `Retry-After`), circuit breaker per provider, fallback chain (before first byte only)
+- [x] Routing policies and `gk/*` aliases; `POST /v1/embeddings`
+- [x] `packages/ratelimit`: token bucket + sliding window in Lua; monthly $ budgets with reserve and reconcile; `429` + headers (sliding window built and tested; wired for the per-IP demo limit in Week 4)
+- [x] Tests: 3 gateway instances share one limit without over-admitting; a mock-provider outage triggers fallback
 - [ ] Ship #2 (Upstash in prod) + short post
 
 **Week 3: cache and guardrails**

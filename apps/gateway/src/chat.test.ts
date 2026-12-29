@@ -66,6 +66,7 @@ async function start(
       NODE_ENV: 'test',
       LOG_LEVEL: 'info',
       MOCK_BASE_URL: `${mock}/v1`,
+      RETRY_MAX: '0',
       ...env,
     }),
     {
@@ -279,14 +280,11 @@ describe('stream', () => {
     expect(log?.['status']).toBe('upstream_error');
   });
 
-  it('emits an error event when the provider goes idle mid-stream', async () => {
+  it('a provider that goes idle after only a role chunk is a pre-commit timeout (504)', async () => {
     const h = await start({ UPSTREAM_IDLE_TIMEOUT_MS: '100' });
     const res = await chat(h, { stream: true }, { 'x-mock-chunk-delay-ms': '500' });
-    const data = dataLines(await res.text());
-    expect(data).not.toContain('[DONE]');
-    expect((JSON.parse(data.at(-1) as string) as ErrorBody).error.code).toBe(
-      'upstream_stream_error',
-    );
+    expect(res.status).toBe(504);
+    expect(((await res.json()) as ErrorBody).error.code).toBe('upstream_timeout');
     const log = await eventually(
       () => chatLog(h),
       (l) => l !== undefined,

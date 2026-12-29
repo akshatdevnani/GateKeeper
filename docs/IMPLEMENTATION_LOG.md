@@ -14,7 +14,25 @@ One entry per completed task, newest first.
 
 ---
 
-## 2026-12-01 — Step 9: deployment config for Ship #1 (Render + Neon)
+## 2026-12-29: Week 2, reliability, routing, limits and budgets (built locally)
+- What: `packages/providers` (OpenAI-compatible client with `embeddings()`, native Anthropic translation, `withRetries`, `CircuitBreaker`); `packages/ratelimit` (`admit.lua`, `reconcile.lua`, sliding window, `LocalBucket`, fixed-point tokens); gateway plans, model metadata, routing with `gk/cheap|fast|smart` aliases and tiers, `runCandidates` (retries, fresh breaker permit per call, fallback before the first byte, pre-commit stream buffering), `POST /v1/embeddings`, admission with reserve then reconcile, Redis rebuild/degraded/recovery, `x-ratelimit-*`, `x-gatekeeper-model`, `x-gatekeeper-fallback`; migration 0004 (Week 2 prices); mock-provider `/v1/embeddings` and a second mock provider (`mockb`); env, `render.yaml` and compose updates.
+- Why: Week 2 goals: provider resilience, routing policy, and limits and budgets that hold across replicas.
+- Decisions: ADR-029 (adapter-boundary translation), ADR-030 (retries, breaker, fallback), ADR-031 (routing, plans), ADR-032 (embeddings), ADR-033 (limiter and budgets). Refines ADR-007, ADR-009, ADR-013; ADR-015's pub/sub invalidation was not built.
+- Files: `packages/providers/**`, `packages/ratelimit/**`, `apps/gateway/src/**` (`plans.ts`, `models.ts`, `routing.ts`, `latency.ts`, `routes/*`, `limits/*`, `config.ts`), `apps/mock-provider/**`, `db/migrations/0004_week2_prices.sql`, `.env.example`, `render.yaml`, `docs/*`, `README.md`, `apps/gateway/README.md`.
+- Also: `tests/system` (3-replica limits and budget, provider outage fallback with a killed process) with `pnpm test:system` and a CI `system` job; Dockerfile and `.dockerignore` now include `packages/ratelimit` and the `tests/system` manifest (the compose smoke caught the missing package).
+- Review: every unit went through a GPT code review; fixed findings included stale breaker permits releasing a half-open probe, Lua writes before failing commands, float token drift vs `LocalBucket`, role-only chunks committing a stream, retries bypassing an open breaker, replay deleting newer deltas, admission resuming before outage spend was replayed, and a reservation leaking when the abandon timer won the race. Exactly-once reservation IDs were judged too heavy for now (documented in LIMITATIONS: fail-closed over-count).
+- Tests: register rows T-068 to T-084 (see [TESTING.md](TESTING.md)). On an idle machine: 459/459 unit + integration, 12/12 compat, 8/8 system, compose smoke and live 429/alias/embeddings checks pass.
+- Notes / follow-ups: Ship #2 is pending Upstash (`REDIS_URL` in Render), a redeploy and a short post. The Anthropic adapter is fixture-only. The sliding window is not wired until Week 4. Limitations added: per-replica breakers and EWMA, ambiguous-timeout over-count, small rebuild and handoff windows, 30 s budget-change lag.
+
+
+## 2026-12-29: Ship #1, the gateway is live on Render + Neon
+- What: deployed through the `render.yaml` Blueprint (free, virginia) with the Neon direct connection (us-east-1). Production tenant and key created with the admin CLI against Neon. README: real CI badge and live URL. Fixed the merged step 3/4 lines in the deploy section.
+- Why: Week 1 milestone; a deployed, measurable gateway.
+- Files: `README.md`, `AGENTS.md` (Plan ticks), `docs/{TESTING,IMPLEMENTATION_LOG}.md`.
+- Tests: the first CI run on GitHub succeeded. Production checks: `/healthz` and `/readyz` 200, 401 without a key, `/admin` 404, `/v1/models` and a chat completion 200 with a key.
+- Notes / follow-ups: the free instance sleeps after 15 minutes idle. The short LinkedIn post is still to do. Upstash joins in Week 2.
+
+## 2026-12-01: Step 9, deployment config for Ship #1 (Render + Neon)
 - What: `gateway` is now the last Dockerfile stage (Render builds the final stage) and sets `HOST=0.0.0.0`; `render.yaml` Blueprint (free web service, virginia, Docker, `/healthz`, `autoDeployTrigger: checksPass`, secrets via `sync: false`, no `ADMIN_TOKEN`); README "Deploy your own" section, CI badge and live-URL placeholders; ADR-028 (supersedes ADR-017's region); LIMITATIONS, ARCHITECTURE §6a, `.env.example` and AGENTS.md updated.
 - Why: reproducible, reviewable deploy; correct bind address; TLS to Neon verified.
 - pg TLS findings: `pg` 8.23.1 / `pg-connection-string` 2.14.1 treat `sslmode=require` as `verify-full` (`ssl: {}`, so Node verifies against system CAs) but emit a deprecation warning; `sslmode=verify-full` gives the same config without the warning. `channel_binding=require` is parsed and ignored (needs `enableChannelBinding`). No code change.

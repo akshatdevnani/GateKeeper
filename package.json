@@ -17,6 +17,7 @@
     "admin": "node --env-file-if-exists=.env apps/gateway/src/cli/admin.ts",
     "test": "vitest run",
     "test:compat": "vitest run --root tests/compat --config vitest.config.ts",
+    "test:system": "vitest run --root tests/system --config vitest.config.ts",
     "test:compat:live": "node --env-file-if-exists=.env --env-file=tests/compat/gk-live.env node_modules/vitest/vitest.mjs run --root tests/compat --config vitest.live.config.ts"
   },
   "devDependencies": {

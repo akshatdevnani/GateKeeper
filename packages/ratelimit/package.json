@@ -1,0 +1,16 @@
+{
+  "name": "@gatekeeper/ratelimit",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Redis Lua token bucket with budget reservation, sliding-window counter and an in-memory bucket",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "ioredis": "^6.2.0"
+  }
+}

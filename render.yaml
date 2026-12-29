@@ -16,6 +16,11 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Optional Upstash URL (rediss://). Unset = local in-memory limits (single replica only).
+      - key: REDIS_URL
+        sync: false
+      - key: GATEWAY_REPLICAS
+        value: '1'
       # Render routes to 0.0.0.0:$PORT; PORT is injected by Render and read by config.ts.
       - key: HOST
         value: 0.0.0.0
@@ -28,6 +33,9 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: GROQ_API_KEY
+        sync: false
+      # Optional: Gemini models and gemini-embedding-001 are enabled only when this is set.
+      - key: GEMINI_API_KEY
         sync: false
       # ADMIN_TOKEN is deliberately unset: /admin/* answers 404 in production.
       # Create tenants and keys locally with `pnpm admin ...` and DATABASE_URL pointing at Neon.

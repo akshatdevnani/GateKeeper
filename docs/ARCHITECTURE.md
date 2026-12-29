@@ -30,13 +30,13 @@ flowchart LR
 Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages + placeholder map, cache decision, route plan, usage, `trace[]`). Stages are plain async functions run in a fixed order; a stage can **short-circuit** (401, 429, 400, cache hit), which jumps straight to the response and logging. Every stage appends `{stage, decision, ms}` to `trace[]`, which feeds `x-gatekeeper-trace` and the playground.
 
 1. **Auth** — hash the bearer key, look it up in an in-process LRU (30 s TTL), fall back to Postgres. `401` on failure.
-2. **Limits** — one Redis Lua script: token-bucket refill/check/decrement **and** budget reservation, using Redis `TIME`. `429` on failure.
-3. **Input guardrails** — mask PII/secrets with placeholders; injection score; `400` above threshold.
-4. **Cache** — exact (Redis) then semantic (pgvector) if eligible. Hit → respond at $0 (SSE replay if streaming).
-5. **Route** — resolve alias → ordered candidate list filtered by capability and plan.
-6. **Provider** — call with deadline; on retryable failure retry/backoff, update breaker, try next candidate. **No fallback after the first byte is sent.**
-7. **Output guardrails** — restore placeholders (rolling buffer for streams), re-check leaks, validate `response_format` (non-stream).
-8. **After response (off the hot path)** — reconcile budget, write cache entry, enqueue usage row, end span.
+2. **Limits** *(implemented, [ADR-033](DESIGN_DECISIONS.md))* — one Redis Lua script (`admit.lua`): token-bucket refill/check/decrement **and** budget reservation, using Redis `TIME`, validate-then-write so a denial changes nothing. `429` (`rate_limit_exceeded` or `budget_exceeded`) with `retry-after` and `x-ratelimit-*`. The reserve is the max cost over all route candidates. Without Redis, a per-replica local bucket takes over.
+3. **Input guardrails** — mask PII/secrets with placeholders; injection score; `400` above threshold. *(Week 3)*
+4. **Cache** — exact (Redis) then semantic (pgvector) if eligible. Hit → respond at $0 (SSE replay if streaming). *(Week 3)*
+5. **Route** *(implemented, [ADR-031](DESIGN_DECISIONS.md))* — plan → allowed tiers; alias (`gk/cheap`, `gk/fast`, `gk/smart`) or explicit model → ordered candidate list (max 4) filtered by capability, tier and plan. Explicit models get same-tier substitutes on other providers unless `x-gatekeeper-fallback: off`.
+6. **Provider** *(implemented, [ADR-030](DESIGN_DECISIONS.md))* — per candidate: up to 3 calls with full-jitter backoff inside a 60 s start deadline; each call takes a fresh breaker permit; a retryable or fallback-eligible failure moves on. For streams the attempt includes reading to the first client-visible event, so **no fallback after the first byte is sent** and role-only chunks don't count as output.
+7. **Output guardrails** — restore placeholders (rolling buffer for streams), re-check leaks, validate `response_format` (non-stream). *(Week 3)*
+8. **After response (off the hot path)** — reconcile budget *(implemented: order-independent settlement from the usage emit)*, write cache entry, enqueue usage row, end span.
 
 ## 3. Components
 | Component | Responsible for | Not responsible for |
@@ -45,12 +45,14 @@ Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages
 | `apps/mock-provider` | Deterministic OpenAI-compatible server: latency, errors, timeouts, slow streams, missing usage | — |
 | `apps/dashboard` | Charts, public demo view, admin view, playground UI | Holding secrets |
 | `packages/sse-proxy` | Robust SSE parsing (split lines, UTF-8 boundaries), backpressure, two-way abort, "first byte sent" flag | OpenAI/Anthropic semantics |
-| `packages/providers` | Adapter interface, OpenAI-compatible + Anthropic translation, typed `ProviderError`, retry, circuit breaker, fallback executor | Limits, caching, accounting |
-| `packages/ratelimit` | Lua scripts (token bucket, sliding window, budget reserve/reconcile) + typed wrapper | HTTP |
+| `packages/providers` | Adapter interface (`chat`, `embeddings`), OpenAI-compatible client and Anthropic translation ([ADR-029](DESIGN_DECISIONS.md)), typed `UpstreamError`, `withRetries`, per-provider `CircuitBreaker` | Limits, caching, accounting, choosing candidates |
+| `packages/ratelimit` | Lua scripts (`admit`, `reconcile`, sliding window), typed Redis wrapper, `LocalBucket` (same fixed-point maths) | HTTP |
 | `packages/semcache` | Cache-key canonicalisation, eligibility, exact store, pgvector store/query | Choosing the embedding provider (injected) |
 | `packages/pii-scrub` | Detectors, reversible placeholders, streaming restorer | Injection scoring |
-| Redis | Buckets, monthly spend/reserved counters, exact cache | Source of truth for money |
+| Redis | Buckets, monthly spend counters, exact cache | Source of truth for money |
 | Postgres | Tenants, keys, prices, usage, semantic cache | Hot-path counters |
+
+The gateway wires these in `apps/gateway`: `plans.ts` / `models.ts` / `routing.ts` / `latency.ts` (routing policy and per-replica EWMA), `routes/upstream.ts` (`runCandidates`: retries, breaker permits, fallback loop), `routes/chat-attempt.ts` (one attempt incl. the pre-commit stream), `routes/admission.ts` and `limits/limits.ts` (Redis, local and degraded limiter).
 
 Packages never import from `apps/`.
 
@@ -87,10 +89,10 @@ Headers such as `x-gatekeeper-provider` are sent with the first byte, which is s
 ## 5. Degraded modes
 | Dependency down | Behaviour |
 |---|---|
-| Redis | **Hybrid** ([ADR-009](DESIGN_DECISIONS.md#adr-009-hybrid-behaviour-when-redis-is-down)): per-replica in-memory bucket at `rpm / replicas`; budget from last-known spend + local in-flight; cache skipped; warn + metric; reconcile deltas replayed later. |
+| Redis | **Hybrid** ([ADR-009](DESIGN_DECISIONS.md#adr-009-hybrid-behaviour-when-redis-is-down), details in [ADR-033](DESIGN_DECISIONS.md)): per-replica in-memory bucket at `rpm / replicas` and `burst / replicas`; budget from last-known spend (Postgres baseline) + local in-flight; warn; reconcile deltas queued (10,000, coalesced) and **drained before the replica goes healthy again**. `/readyz` shows `redis: ok\|degraded\|disabled` but never fails. With no `REDIS_URL` the same local limiter runs permanently. Caches arrive in Week 3 and will be skipped. |
 | Postgres | Auth LRU keeps serving known keys; usage queue buffers (bounded) then drops oldest with a metric; `/readyz` fails at boot only. |
-| One provider | Breaker opens; traffic goes to fallback candidates. |
-| All providers | Fast `503` while breakers are open. |
+| One provider | Its breaker opens (5 failures in 30 s; probe after 15 s); traffic goes to fallback candidates. |
+| All providers | Fast `503 all_providers_unavailable` while breakers are open. |
 | Embedding API | 80 ms timeout → skip semantic lookup. |
 
 ## 6. Cross-cutting concerns
@@ -101,7 +103,7 @@ Headers such as `x-gatekeeper-provider` are sent with the first byte, which is s
 **Performance (p95 15 ms budget):** auth LRU ≈ 0 ms · Lua 1–3 ms · PII scan 0.5–3 ms · exact cache 1–2 ms · JSON 1–3 ms. Keep-alive connection pools per provider (`undici`). Parse the body once. Semantic lookup (embedding call) is measured and reported separately.
 
 ## 6a. Deployment (Ship #1, [ADR-028](DESIGN_DECISIONS.md))
-One Render free web service (`render.yaml`, region virginia, Docker, final Dockerfile stage `gateway`) talks to Neon Postgres (AWS us-east-1) over its direct connection with verified TLS, and to Groq. Render injects `PORT`; the image sets `HOST=0.0.0.0`. Migrations run at boot. Redis (Upstash) arrives with Week 2. The admin API is disabled; keys are minted locally with `pnpm admin` against Neon.
+One Render free web service (`render.yaml`, region virginia, Docker, final Dockerfile stage `gateway`) talks to Neon Postgres (AWS us-east-1) over its direct connection with verified TLS, and to Groq. Render injects `PORT`; the image sets `HOST=0.0.0.0`. Migrations run at boot. Redis (Upstash) arrives with Ship #2: the Blueprint already declares an optional `REDIS_URL` and `GEMINI_API_KEY` (both `sync: false`) and `GATEWAY_REPLICAS=1`; without them the deployed gateway runs the local limiter and Groq only. The admin API is disabled; keys are minted locally with `pnpm admin` against Neon.
 
 ## 7. Edge cases and failure scenarios
 **Streaming:** SSE events and multi-byte UTF-8 split across TCP chunks · upstream error after 200 (no fallback; send error event, log `partial`) · missing usage chunk (estimate + flag) · client abort before/after first byte · slow client (respect `drain`, cap buffer) · upstream stall (idle timeout separate from deadline) · tool-call argument deltas · PII placeholder split across chunks.

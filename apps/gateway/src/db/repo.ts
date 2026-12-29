@@ -280,6 +280,7 @@ const lookupRow = z.object({
   revoked_at: isoOrNull,
   tenant_id: z.string(),
   plan: z.enum(PLANS),
+  monthly_budget_micros: z.string().transform((s) => BigInt(s)),
   prompt_logging: z.boolean(),
   cache_exact: z.boolean(),
   cache_semantic: z.boolean(),
@@ -290,7 +291,7 @@ const lookupRow = z.object({
 export async function findKeyByHash(pool: pg.Pool, hash: Buffer): Promise<KeyRecord | undefined> {
   const res = await pool.query(
     `SELECT k.id AS key_id, k.prefix, k.rpm, k.burst, k.debug_trace, k.revoked_at,
-            t.id AS tenant_id, t.plan, t.prompt_logging, t.cache_exact, t.cache_semantic,
+            t.id AS tenant_id, t.plan, t.monthly_budget_micros, t.prompt_logging, t.cache_exact, t.cache_semantic,
             t.disabled_at AS tenant_disabled_at
        FROM api_keys k JOIN tenants t ON t.id = k.tenant_id
       WHERE k.key_hash = $1`,
@@ -305,6 +306,7 @@ export async function findKeyByHash(pool: pg.Pool, hash: Buffer): Promise<KeyRec
     plan: r.plan,
     rpm: r.rpm,
     burst: r.burst,
+    monthlyBudgetMicros: r.monthly_budget_micros,
     debugTrace: r.debug_trace,
     promptLogging: r.prompt_logging,
     cacheExact: r.cache_exact,

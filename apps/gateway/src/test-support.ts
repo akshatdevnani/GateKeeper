@@ -14,6 +14,8 @@ export function testRecord(raw: string, overrides: Partial<KeyRecord> = {}): Key
     plan: 'internal',
     rpm: 600,
     burst: 60,
+    // Generous so unrelated tests never hit a budget (1e12 micros = $1,000,000).
+    monthlyBudgetMicros: 1_000_000_000_000n,
     debugTrace: false,
     promptLogging: false,
     cacheExact: true,

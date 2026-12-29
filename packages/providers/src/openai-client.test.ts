@@ -58,6 +58,27 @@ describe('OpenAICompatibleClient', () => {
     expect(lastAuth).toBeUndefined();
   });
 
+  it('embeddings() posts to /embeddings as non-stream JSON with the bearer token', async () => {
+    let url: string | undefined;
+    let accept: string | undefined;
+    const base = await serve((req, res) => {
+      url = req.url;
+      accept = req.headers.accept;
+      lastAuth = req.headers.authorization;
+      res.setHeader('content-type', 'application/json');
+      req.resume();
+      req.on('end', () => res.end('{"data":[{"embedding":[0.1]}]}'));
+    });
+    const r = expectOk(
+      await client(base, 'sk-secret').embeddings({ input: 'x' }, { stream: true }),
+    );
+    expect(await readBodyText(r)).toBe('{"data":[{"embedding":[0.1]}]}');
+    r.dispose();
+    expect(url).toBe('/v1/embeddings');
+    expect(accept).toBe('application/json');
+    expect(lastAuth).toBe('Bearer sk-secret');
+  });
+
   it('returns a typed http error with message, retry-after and no key', async () => {
     const base = await serve((_req, res) => {
       res.writeHead(429, { 'retry-after': '7', 'content-type': 'application/json' });

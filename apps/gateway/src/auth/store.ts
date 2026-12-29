@@ -8,6 +8,8 @@ export interface AuthContext {
   readonly plan: PlanName;
   readonly rpm: number;
   readonly burst: number;
+  /** The tenant's monthly budget (the column is NOT NULL, so there is no "unlimited"; 0 = nothing). */
+  readonly monthlyBudgetMicros: bigint;
   readonly debugTrace: boolean;
   readonly promptLogging: boolean;
   readonly cacheExact: boolean;

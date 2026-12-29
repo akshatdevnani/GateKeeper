@@ -10,6 +10,8 @@ pnpm --filter @gatekeeper/mock-provider start   # http://127.0.0.1:4010
 ## Endpoints
 
 - `POST /v1/chat/completions` (stream and non-stream)
+- `POST /v1/embeddings`: deterministic unit vectors (default 768 dims; `dimensions` and
+  `encoding_format` honoured); models from `MOCK_EMBEDDING_MODELS`; same fault knobs as chat
 - `GET /v1/models`
 - `GET /_mock/stats` → `{requests, completed, aborted, errors}`; `POST /_mock/stats/reset` → 204
 
@@ -18,7 +20,8 @@ Errors use the OpenAI shape `{"error":{"message","type","param","code"}}`.
 ## Environment (all optional; see `.env.example`)
 
 `MOCK_HOST` (127.0.0.1), `MOCK_PORT` (4010), `MOCK_API_KEY` (require bearer token),
-`MOCK_MODELS` (`mock-small,mock-large`), `MOCK_LATENCY_MS`, `MOCK_CHUNK_DELAY_MS`,
+`MOCK_MODELS` (`mock-small,mock-large`), `MOCK_EMBEDDING_MODELS` (`mock-embed`),
+`MOCK_LATENCY_MS`, `MOCK_CHUNK_DELAY_MS`,
 `MOCK_STATUS` (whole instance returns this error).
 
 ## Per-request headers (override env)

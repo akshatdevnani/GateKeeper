@@ -2,12 +2,16 @@
   "name": "@gatekeeper/providers",
   "version": "0.0.0",
   "private": true,
-  "description": "Upstream LLM provider clients (OpenAI-compatible for now)",
+  "description": "Upstream LLM provider clients (OpenAI-compatible, Anthropic), retries and circuit breaker",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@gatekeeper/sse-proxy": "workspace:*"
+  },
   "scripts": {
+    "test": "vitest run",
     "typecheck": "tsc --noEmit -p ."
   }
 }

@@ -161,6 +161,7 @@ describe('key repository', () => {
       plan: 'pro',
       rpm: 30,
       burst: 5,
+      monthlyBudgetMicros: 1n,
       debugTrace: false,
       promptLogging: true,
       cacheExact: true,

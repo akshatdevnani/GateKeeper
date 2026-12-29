@@ -1,6 +1,6 @@
 # @gatekeeper/gateway
 
-Fastify server for the Gatekeeper gateway: config, logging, request ids, OpenAI-shaped errors, health/readiness, graceful shutdown, and the chat passthrough (`/v1/models`, `/v1/chat/completions`). Auth, limits, guardrails and caching are added on top in later steps.
+Fastify server for the Gatekeeper gateway: config, logging, request ids, OpenAI-shaped errors, health/readiness, graceful shutdown, auth, usage rows, and the chat and embeddings routes with routing, retries, breakers, fallback, rate limits and budgets. Guardrails and caching are added on top in later weeks.
 
 ## Run
 
@@ -38,21 +38,53 @@ Empty values are treated as unset.
 
 ### Providers
 
-A provider is enabled only when its required setting is present (empty strings count as unset); URLs must be `http(s)`. Models are exposed with a provider prefix: `mock/mock-small`, `groq/openai/gpt-oss-20b`, `ollama/llama3.2`.
+A provider is enabled only when its required setting is present (empty strings count as unset); URLs must be `http(s)`. Models are exposed with a provider prefix: `mock/mock-small`, `groq/openai/gpt-oss-20b`, `gemini/gemini-3.1-flash-lite`, `anthropic/claude-haiku-5-5`, `ollama/llama3.2`. Every catalogue model (chat and embedding) needs a `model_prices` row or the gateway refuses to boot.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `MOCK_BASE_URL` | – | Enables `mock`, e.g. `http://127.0.0.1:4010/v1` |
 | `MOCK_API_KEY` | – | Bearer token for the mock, if it requires one |
 | `MOCK_MODELS` | `mock-small,mock-large` | Comma-separated |
+| `MOCK_EMBEDDING_MODELS` | `mock-embed` | Embedding models served by `mock` |
+| `MOCKB_BASE_URL` | – | Enables `mockb`, a second mock provider (used to test fallback) |
+| `MOCKB_API_KEY` | – | Bearer token for `mockb`, if it requires one |
+| `MOCKB_MODELS` | `mock-small,mock-large` | Comma-separated |
 | `GROQ_API_KEY` | – | Enables `groq` |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | |
 | `GROQ_MODELS` | `openai/gpt-oss-20b,openai/gpt-oss-120b` | |
+| `GEMINI_API_KEY` | – | Enables `gemini` (OpenAI-compatible endpoint) |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | |
+| `GEMINI_MODELS` | `gemini-3.1-flash-lite,gemini-3.8-flash` | |
+| `GEMINI_EMBEDDING_MODELS` | `gemini-embedding-001` | Sent with `dimensions: 768` unless the client sets one (`GEMINI_DEFAULT_DIMENSIONS`) |
+| `ANTHROPIC_API_KEY` | – | Enables `anthropic` (native Messages API, translated; fixture-tested only) |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | |
+| `ANTHROPIC_MODELS` | `claude-haiku-5-5,claude-sonnet-5-6` | |
 | `OLLAMA_BASE_URL` | – | Enables `ollama`, e.g. `http://127.0.0.1:11434/v1` |
 | `OLLAMA_MODELS` | `llama3.2` | |
+| `OLLAMA_EMBEDDING_MODELS` | `nomic-embed-text` | |
 | `UPSTREAM_HEADERS_TIMEOUT_MS` | `30000` | Until upstream response headers; 1–2147483647 |
 | `UPSTREAM_IDLE_TIMEOUT_MS` | `60000` | Streams: max silence between upstream chunks |
 | `UPSTREAM_TOTAL_TIMEOUT_MS` | `120000` | Non-stream: the whole call including the body |
+
+### Resilience (ADR-030)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `UPSTREAM_DEADLINE_MS` | `60000` | Overall budget for starting attempts across retries and fallbacks |
+| `RETRY_MAX` | `2` | Retries per candidate (0–10); 3 calls by default |
+| `RETRY_BASE_MS` | `200` | Backoff base; full jitter, `Retry-After` honoured |
+| `RETRY_CAP_MS` | `2000` | Backoff ceiling |
+| `BREAKER_FAILURES` | `5` | Counted failures within the window that open a provider's breaker (1–1000) |
+| `BREAKER_WINDOW_MS` | `30000` | Failure window |
+| `BREAKER_COOLDOWN_MS` | `15000` | Open time before a single half-open probe |
+
+### Redis and limits (ADR-033)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `REDIS_URL` | – | `redis://` or `rediss://` (Upstash). Unset = local per-replica limits, `/readyz` shows `redis: disabled` |
+| `REDIS_COMMAND_TIMEOUT_MS` | `100` | A slower Redis call counts as a failure and switches the replica to degraded mode |
+| `GATEWAY_REPLICAS` | `1` | 1–1000. Divides `rpm` and `burst` in local and degraded mode |
 
 `pnpm dev` / `pnpm start` load `../../.env` (the repo root) if it exists (`node --env-file-if-exists`).
 
@@ -78,11 +110,11 @@ Exit codes: 0 success, 1 error, 2 usage error. See `docs/API_DOCUMENTATION.md` f
 
 ## Chat API
 
-`GET /v1/models` returns the OpenAI list shape for enabled models only.
+`GET /v1/models` returns the OpenAI list shape: the aliases `gk/cheap`, `gk/fast`, `gk/smart` (when a chat model exists) followed by the enabled models.
 
-`POST /v1/chat/completions` (stream and non-stream) forwards the body unchanged except `model` (public id → upstream id) and, for streams, `stream_options.include_usage = true` so token counts are always known. If the client did not ask for usage, the usage-only chunk is not forwarded. Only `model`, `messages` (non-empty, each with a `role`), `stream`, `stream_options` and `n` (must be 1) are validated; invalid input is a `400` with `param` set to the field path, an unknown model is `404 model_not_found`. Responses carry `x-request-id` and `x-gatekeeper-provider`.
+`POST /v1/chat/completions` (stream and non-stream) resolves the model through routing (explicit id or alias; plan tiers; same-tier fallback on other providers unless `x-gatekeeper-fallback: off`), forwards the body unchanged except `model` (public id → upstream id), `max_tokens` (the plan default when omitted) and, for streams, `stream_options.include_usage = true` so token counts are always known. If the client did not ask for usage, the usage-only chunk is not forwarded. Only `model`, `messages` (non-empty, each with a `role`), `stream`, `stream_options`, `n` (must be 1) and the token limits are validated; invalid input is a `400` with `param` set to the field path, an unknown model is `404 model_not_found`. Responses carry `x-request-id`, `x-gatekeeper-provider`, `x-gatekeeper-model` and `x-ratelimit-{limit,remaining,reset}-requests`. Rate-limit and budget denials are `429` (ADR-033); `POST /v1/embeddings` is described in ADR-032. Admission (limits and budget reservation) runs before routing's provider calls; retries, breakers and fallback are ADR-030. All the details are in `docs/API_DOCUMENTATION.md`.
 
-Errors before the first byte:
+Errors when no candidate serves the request (after retries and fallback):
 
 | Upstream | Client gets |
 | --- | --- |
@@ -91,6 +123,7 @@ Errors before the first byte:
 | 404 | 502 `upstream_model_not_found` |
 | 429 | 503 `upstream_rate_limited` (`retry-after` forwarded) |
 | 5xx, network error, bad body | 502 `upstream_error` |
+| every candidate skipped by an open breaker | 503 `all_providers_unavailable` (`retry-after: 1`) |
 | timeout | 504 `upstream_timeout` |
 
 Streams: every upstream data event is JSON-parsed and classified (content, usage-only, error); a non-JSON event is an upstream failure. Status and headers are written only when the first client-visible event is ready (a dropped usage-only chunk or a heartbeat does not commit the response), so the errors above are ordinary JSON responses, including an error event or garbage as the first event (502). Comment and `id`/`retry`-only blocks (heartbeats) are forwarded once the response has started and dropped before. The upstream's end-of-stream is flushed through the same path, so a final CR-terminated `[DONE]` is not lost. After the first byte, if the upstream fails (idle timeout, garbage, ends without `[DONE]`) the client gets `data: {"error":{…,"code":"upstream_stream_error"}}` and the stream closes without `[DONE]`. An in-band upstream error event is never forwarded; it is replaced by `{"error":{"message":"The upstream provider reported an error.","type":"api_error","param":null,"code":"upstream_stream_error"}}`, again without `[DONE]`. If the client disconnects, the upstream request is aborted immediately.
@@ -104,7 +137,7 @@ Each request, including rejected ones, logs one `chat completed` line: `provider
 | Endpoint       | Behaviour                                                                                                                                                            |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /healthz` | Liveness. Always `200 {"status":"ok"}`; never checks dependencies.                                                                                                   |
-| `GET /readyz`  | Readiness. `200 {"status":"ready","checks":{…}}` when all registered checks pass (none by default); `503 {"status":"not_ready","checks":{…}}` if any fails or times out; `503 {"status":"draining"}` during shutdown. |
+| `GET /readyz`  | Readiness. `200 {"status":"ready","checks":{"postgres":"ok","redis":"ok\|degraded\|disabled"}}` when all registered checks pass (Redis is informational and never fails the probe); `503 {"status":"not_ready","checks":{…}}` if any fails or times out; `503 {"status":"draining"}` during shutdown. |
 
 Both send `cache-control: no-store`. Dependencies register checks with `app.readiness.register(name, (signal) => Promise<void>)`.
 

@@ -58,6 +58,7 @@ async function startGateway(env: Record<string, string> = {}, ownPool = false): 
       NODE_ENV: 'test',
       LOG_LEVEL: 'silent',
       MOCK_BASE_URL: `${mockUrl}/v1`,
+      RETRY_MAX: '0',
       ...env,
     }),
     {
@@ -82,7 +83,7 @@ beforeAll(async () => {
   const tenant = await createTenant(testDb.pool, {
     name: 'usage-it',
     plan: 'internal',
-    monthlyBudgetMicros: 5_000_000,
+    monthlyBudgetMicros: 1_000_000_000,
   });
   tenantId = tenant.id;
   const created = await createKey(testDb.pool, { tenantId, rpm: 600, burst: 60 });
@@ -178,16 +179,25 @@ function post(
 }
 
 describe('migration 0002', () => {
-  it('seeds the five list prices, and every default catalogue model is priced', async () => {
+  it('seeds the list prices (0002 + 0004), and every default catalogue model is priced', async () => {
     const rows = await loadPriceRows(testDb.pool);
-    expect(rows.map((r) => `${r.provider}/${r.model}`).sort()).toEqual([
+    expect([...new Set(rows.map((r) => `${r.provider}/${r.model}`))].sort()).toEqual([
+      'anthropic/claude-haiku-5-5',
+      'anthropic/claude-sonnet-5-6',
+      'gemini/gemini-3.1-flash-lite',
+      'gemini/gemini-3.8-flash',
+      'gemini/gemini-embedding-001',
       'groq/openai/gpt-oss-120b',
       'groq/openai/gpt-oss-20b',
+      'mock/mock-embed',
       'mock/mock-large',
       'mock/mock-small',
+      'mockb/mock-large',
+      'mockb/mock-small',
       'ollama/llama3.2',
+      'ollama/nomic-embed-text',
     ]);
-    const small = rows.find((r) => r.model === 'mock-small');
+    const small = rows.find((r) => r.provider === 'mock' && r.model === 'mock-small');
     expect(small?.inputMicrosPerMtok).toBe(1_000_000n);
     expect(small?.cachedInputMicrosPerMtok).toBe(500_000n);
     expect(small?.effectiveFrom.toISOString()).toBe('2026-01-01T00:00:00.000Z');
@@ -538,16 +548,16 @@ describe('review fixes', () => {
     });
   });
 
-  it('a role-only stream that then fails is not estimated: tokens null, cost 0', async () => {
+  it('a role-only stream that then fails is a pre-commit failure: 502, tokens null, cost 0', async () => {
     const { id, res } = post(r, { stream: true }, { 'x-mock-fail-after-chunks': '0' });
-    await (await res).text();
+    expect((await res).status).toBe(502);
     const row = await usageFor(r, id);
     expect(row).toMatchObject({
-      status: 200,
+      status: 502,
       usage_estimated: false,
       input_tokens: null,
       output_tokens: null,
-      error_code: 'upstream_stream_error',
+      error_code: 'upstream_error',
     });
     expect(Number(row.cost_micros)).toBe(0);
   });
@@ -566,12 +576,19 @@ describe('review fixes', () => {
         effectiveFrom: new Date(0),
       }),
     });
+    // A separate tenant: these absurd costs would otherwise exhaust the shared tenant's budget.
+    const bigTenant = await createTenant(testDb.pool, {
+      name: 'usage-it-bigcost',
+      plan: 'internal',
+      monthlyBudgetMicros: 1,
+    });
+    const bigKey = await createKey(testDb.pool, { tenantId: bigTenant.id, rpm: 6, burst: 1 });
     const record = (n: number) => ({
       ts: new Date(),
       row_uid: randomUUID(),
       request_id: `bigcost-${n}-${Date.now()}`,
-      tenant_id: tenantId,
-      key_id: keyId,
+      tenant_id: bigTenant.id,
+      key_id: bigKey.info.id,
       provider: 'mock',
       model: 'mock/mock-small',
       upstream_model: 'mock-small',
@@ -590,6 +607,8 @@ describe('review fixes', () => {
       overhead_ms: 0,
       client_aborted: false,
       error_code: null,
+      attempts: 1,
+      fallback: false,
     });
     const exact = record(1);
     const clamped = record(2);

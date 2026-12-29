@@ -94,7 +94,13 @@ try {
 }
 
 // Without a price a request's cost would silently be recorded as $0, so refuse to start.
-const missingPrices = findMissingPrices(buildCatalogue(config).list(), db.priceBook, new Date());
+const missingPrices = findMissingPrices(
+  buildCatalogue(config)
+    .list()
+    .map((m) => ({ provider: m.provider.id, id: m.publicId })),
+  db.priceBook,
+  new Date(),
+);
 if (missingPrices.length > 0) {
   app.log.fatal(
     { missing: missingPrices },

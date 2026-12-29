@@ -333,6 +333,60 @@ describe('POST /v1/chat/completions (stream)', () => {
   });
 });
 
+describe('embeddings', () => {
+  const embed = (
+    url: string,
+    body: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<Response> =>
+    fetch(`${url}/v1/embeddings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+  interface EmbeddingsJson {
+    data: { embedding: number[] }[];
+    usage: { prompt_tokens: number };
+  }
+
+  it('returns deterministic unit vectors of the requested size with usage', async () => {
+    const { url } = await start();
+    const a = (await (
+      await embed(url, { model: 'mock-embed', input: 'hello' })
+    ).json()) as EmbeddingsJson;
+    const b = (await (
+      await embed(url, { model: 'mock-embed', input: ['hello', 'x'], dimensions: 8 })
+    ).json()) as EmbeddingsJson;
+    expect(a.data[0]?.embedding).toHaveLength(768);
+    expect(a.usage.prompt_tokens).toBeGreaterThan(0);
+    expect(Math.hypot(...(a.data[0]?.embedding ?? []))).toBeCloseTo(1, 5);
+    expect(b.data).toHaveLength(2);
+    expect(b.data[0]?.embedding).toHaveLength(8);
+    const again = (await (
+      await embed(url, { model: 'mock-embed', input: 'hello' })
+    ).json()) as EmbeddingsJson;
+    expect(again.data[0]?.embedding).toEqual(a.data[0]?.embedding);
+  });
+
+  it('treats a flat token array as one input and only batches string[] / number[][]', async () => {
+    const { url } = await start();
+    const count = async (input: unknown): Promise<number> =>
+      ((await (await embed(url, { model: 'mock-embed', input })).json()) as EmbeddingsJson).data
+        .length;
+    expect(await count([1, 2, 3])).toBe(1);
+    expect(await count([[1, 2], [3]])).toBe(2);
+    expect(await count(['a', 'b', 'c'])).toBe(3);
+  });
+
+  it('404s an unknown model, 400s a bad body, and honours the fault knobs', async () => {
+    const { url } = await start();
+    expect((await embed(url, { model: 'nope', input: 'x' })).status).toBe(404);
+    expect((await embed(url, { model: 'mock-embed' })).status).toBe(400);
+    const down = await embed(url, { model: 'mock-embed', input: 'x' }, { 'x-mock-status': '503' });
+    expect(down.status).toBe(503);
+  });
+});
+
 describe('other routes', () => {
   it('lists models', async () => {
     const { url } = await start();

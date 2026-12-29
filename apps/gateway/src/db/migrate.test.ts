@@ -53,11 +53,11 @@ async function partitionNames(): Promise<string[]> {
 
 describe('migrations (real Postgres)', () => {
   it('reports pending versions before anything is applied', async () => {
-    expect(await checkSchemaCurrent(db.pool)).toEqual({ pending: [1, 2, 3] });
+    expect(await checkSchemaCurrent(db.pool)).toEqual({ pending: [1, 2, 3, 4] });
   });
 
   it('applies the initial schema once; a second run is a no-op', async () => {
-    expect(await migrate(db.pool)).toEqual([1, 2, 3]);
+    expect(await migrate(db.pool)).toEqual([1, 2, 3, 4]);
     expect(await migrate(db.pool)).toEqual([]);
     expect(await checkSchemaCurrent(db.pool)).toEqual({ pending: [] });
     const tables = await db.pool.query<{ tablename: string }>(
@@ -139,7 +139,7 @@ describe('migrations (real Postgres)', () => {
     const fresh = await createTestDatabase();
     try {
       const results = await Promise.all([migrate(fresh.pool), migrate(fresh.pool)]);
-      expect(results.flat()).toEqual([1, 2, 3]);
+      expect(results.flat()).toEqual([1, 2, 3, 4]);
     } finally {
       await fresh.drop();
     }

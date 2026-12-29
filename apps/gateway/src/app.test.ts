@@ -43,7 +43,7 @@ describe('health', () => {
   it('GET /readyz is ready with no checks registered', async () => {
     const res = await makeApp().inject('/readyz');
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ status: 'ready', checks: {} });
+    expect(res.json()).toEqual({ status: 'ready', checks: {}, redis: 'disabled' });
     expect(res.headers['cache-control']).toBe('no-store');
   });
 
@@ -53,7 +53,11 @@ describe('health', () => {
     app.readiness.register('db', () => Promise.reject(new Error('boom')));
     const res = await app.inject('/readyz');
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ status: 'not_ready', checks: { redis: 'ok', db: 'fail' } });
+    expect(res.json()).toEqual({
+      status: 'not_ready',
+      checks: { redis: 'ok', db: 'fail' },
+      redis: 'disabled',
+    });
   });
 
   it('fails a check that exceeds the timeout, even if it ignores the signal', async () => {
@@ -61,7 +65,11 @@ describe('health', () => {
     app.readiness.register('slow', () => new Promise<void>(() => undefined));
     const res = await app.inject('/readyz');
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ status: 'not_ready', checks: { slow: 'fail' } });
+    expect(res.json()).toEqual({
+      status: 'not_ready',
+      checks: { slow: 'fail' },
+      redis: 'disabled',
+    });
   });
 
   it('returns 503 draining after setDraining()', async () => {
@@ -86,7 +94,11 @@ describe('health', () => {
       });
       const res = await app.inject('/readyz');
       expect(res.statusCode).toBe(503);
-      expect(res.json()).toEqual({ status: 'not_ready', checks: { sync: 'fail' } });
+      expect(res.json()).toEqual({
+        status: 'not_ready',
+        checks: { sync: 'fail' },
+        redis: 'disabled',
+      });
       await new Promise((resolve) => setTimeout(resolve, 80));
       expect(unhandled).toEqual([]);
     } finally {

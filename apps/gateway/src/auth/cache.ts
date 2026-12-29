@@ -144,6 +144,7 @@ function toContext(record: AuthContext): AuthContext {
     plan: record.plan,
     rpm: record.rpm,
     burst: record.burst,
+    monthlyBudgetMicros: record.monthlyBudgetMicros,
     debugTrace: record.debugTrace,
     promptLogging: record.promptLogging,
     cacheExact: record.cacheExact,

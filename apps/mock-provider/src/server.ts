@@ -12,12 +12,15 @@ import { z } from 'zod';
 import { BehaviourError, parseBehaviour } from './behaviour.ts';
 import type { Behaviour } from './behaviour.ts';
 import { buildCompletion, buildStreamChunks } from './completion.ts';
+import { buildEmbeddings, embeddingsBodySchema } from './embeddings.ts';
 import { sleep, sseFrame, writeFrames } from './sse.ts';
 
 export interface MockOptions {
   /** If set, `Authorization: Bearer <apiKey>` is required on /v1/*. */
   apiKey?: string | undefined;
   models: string[];
+  /** Models served by /v1/embeddings. Default `['mock-embed']`. */
+  embeddingModels?: string[] | undefined;
   latencyMs: number;
   chunkDelayMs: number;
   /** Instance-wide forced error status ("this provider is down"). */
@@ -127,6 +130,7 @@ function bearerToken(req: IncomingMessage): string | undefined {
 
 export function createMockServer(opts: MockOptions): { server: http.Server; stats: MockStats } {
   const stats: MockStats = { requests: 0, completed: 0, aborted: 0, errors: 0 };
+  const embeddingModels = opts.embeddingModels ?? ['mock-embed'];
   // Bumped by stats reset so requests already in flight can't pollute the fresh counters.
   let generation = 0;
 
@@ -134,6 +138,7 @@ export function createMockServer(opts: MockOptions): { server: http.Server; stat
   async function handleChat(
     req: IncomingMessage,
     res: ServerResponse,
+    kind: 'chat' | 'embeddings',
     markIntentional: () => void,
     markError: () => void,
   ): Promise<void> {
@@ -200,6 +205,28 @@ export function createMockServer(opts: MockOptions): { server: http.Server; stat
       json = JSON.parse(text);
     } catch {
       return fail(400, 'Request body is not valid JSON.', { code: 'invalid_body' });
+    }
+    if (kind === 'embeddings') {
+      const parsedEmb = embeddingsBodySchema.safeParse(json);
+      if (!parsedEmb.success) {
+        const issue = parsedEmb.error.issues[0];
+        const where = issue && issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
+        return fail(400, `Invalid request body: ${where}${issue?.message ?? 'invalid'}`, {
+          code: 'invalid_body',
+        });
+      }
+      const emb = parsedEmb.data;
+      if (!embeddingModels.includes(emb.model)) {
+        return fail(404, `The model \`${emb.model}\` does not exist.`, { code: 'model_not_found' });
+      }
+      await sleep(res, behaviour.latencyMs);
+      if (res.destroyed) return;
+      if (behaviour.failAfterChunks !== undefined) {
+        markIntentional();
+        res.destroy();
+        return;
+      }
+      return sendJson(res, 200, buildEmbeddings(emb));
     }
     const parsed = chatBodySchema.safeParse(json);
     if (!parsed.success) {
@@ -289,7 +316,8 @@ export function createMockServer(opts: MockOptions): { server: http.Server; stat
     };
 
     switch (path) {
-      case '/v1/chat/completions': {
+      case '/v1/chat/completions':
+      case '/v1/embeddings': {
         if (!route('POST')) return;
         stats.requests++;
         const gen = generation;
@@ -308,6 +336,7 @@ export function createMockServer(opts: MockOptions): { server: http.Server; stat
         handleChat(
           req,
           res,
+          path === '/v1/embeddings' ? 'embeddings' : 'chat',
           () => {
             intentional = true;
           },

@@ -10,6 +10,10 @@ import type { AppDatabase } from './db/database.ts';
 import { installErrorHandlers, replyWithError, sendOpenAIError } from './errors.ts';
 import { adminRoutes } from './routes/admin.ts';
 import { chatRoutes } from './routes/chat.ts';
+import { embeddingsRoutes } from './routes/embeddings.ts';
+import { BreakerRegistry } from './routes/upstream.ts';
+import { LatencyTracker } from './latency.ts';
+import { createLimits } from './limits/limits.ts';
 import { createInflightTracker } from './usage/inflight.ts';
 import type { ChatRouteOptions } from './routes/chat.ts';
 import { createReadiness, healthRoutes } from './routes/health.ts';
@@ -113,34 +117,54 @@ export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance
       await pool.query('SELECT 1');
     });
   }
+  // Redis is deliberately not a readiness check: without it the gateway still serves, limiting
+  // per replica (ADR-009). /readyz only reports its state.
+  const limits = createLimits({
+    redisUrl: config.redisUrl,
+    redisCommandTimeoutMs: config.redisCommandTimeoutMs,
+    replicas: config.gatewayReplicas,
+    log: app.log,
+    pool,
+  });
+  app.decorate('limits', limits);
+  app.decorate('prices', db.priceBook);
+  app.addHook('onReady', () => limits.ready());
   const inflight = createInflightTracker();
   // onClose hooks run after the server has drained, so in-flight requests finish first. A handler
   // can still be recording its usage after the response ended, hence the explicit drain before the
-  // usage writer closes (bounded: shutdown has its own deadline).
+  // limits (pending reconciles) and the usage writer close (bounded: shutdown has its own deadline).
   app.addHook('onClose', async () => {
     const drained = await inflight.drain(Math.max(1, Math.floor(config.shutdownTimeoutMs / 2)));
     if (!drained) {
       app.log.warn({ inflight: inflight.size() }, 'shutdown: requests still unrecorded; closing');
     }
+    await limits.close();
     await db.close?.();
   });
 
   installErrorHandlers(app);
-  healthRoutes(app, config.readinessCheckTimeoutMs);
+  healthRoutes(app, config.readinessCheckTimeoutMs, () => limits.state());
   const catalogue = buildCatalogue(config);
+  // In-memory per replica (ADR-013): one breaker per provider and one latency EWMA per model.
+  const breakers = new BreakerRegistry(config.breaker, app.log);
+  const latency = new LatencyTracker();
   // Auth is a hook of this encapsulated scope, not a URL test: it runs for every route
   // registered here, however the router normalised the request target.
   void app.register((v1, _options, done) => {
     v1.addHook('onRequest', authenticate);
     modelRoutes(v1, catalogue);
-    chatRoutes(v1, {
+    const shared = {
       catalogue,
       config,
+      breakers,
+      latency,
       usage: db.usageWriter,
       prices: db.priceBook,
       inflight,
       upstreamHeaders: opts.upstreamHeaders,
-    });
+    };
+    chatRoutes(v1, shared);
+    embeddingsRoutes(v1, shared);
     done();
   });
   if (config.adminToken !== undefined && pool) {

@@ -2,19 +2,19 @@
 
 **A drop-in, OpenAI-compatible LLM gateway that keeps AI spend bounded, attributable and resilient. Apps change only their `baseURL`.**
 
-<!-- Replace OWNER/REPO with the real GitHub path once the repo exists. -->
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
-Live demo: _not deployed yet (URL goes here after Ship #1)_
+[![CI](https://github.com/akshatdevnani/GateKeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/akshatdevnani/GateKeeper/actions/workflows/ci.yml)
+Live: https://gatekeeper-gateway-tdte.onrender.com (free tier: the first request after 15 minutes idle takes about a minute to wake it; API key required)
 
-> Status: **design approved, implementation not started.** This README will gain badges, a playground GIF, measured results and a quick-start as each milestone ships.
+> Status: **Week 2 built locally; Ship #2 pending Upstash.** Week 1 (streaming proxy, hashed keys, usage and cost) is live on Render + Neon. Week 2 adds provider adapters, retries, circuit breakers, fallback, routing aliases, embeddings, and Redis rate limits and budgets; it runs locally and in compose, and goes live once Upstash is added in Render. Caching and guardrails come in Week 3, the dashboard and benchmarks in Week 4.
 
 ## What it does
 - Authenticates virtual API keys (`gk_…`) and maps them to tenants.
-- Enforces per-key rate limits and per-tenant monthly $ budgets, correctly across replicas.
-- Masks PII and secrets before prompts reach a provider, and scores prompt-injection attempts.
-- Caches answers (exact and semantic) per tenant.
-- Routes each request to the cheapest capable model and falls over when a provider fails.
-- Records tokens, cost, TTFT, latency and gateway overhead for every call, shown on a dashboard.
+- Enforces per-key rate limits and per-tenant monthly $ budgets, correctly across replicas (Redis Lua, reserve then reconcile; falls back to local limits if Redis is down or unset).
+- Routes through `gk/cheap`, `gk/fast` and `gk/smart` aliases by cost, latency, capability and plan tier; retries with backoff and jitter, per-provider circuit breakers, and fails over to another provider before the first streamed byte.
+- Providers: OpenAI-compatible (Groq, Gemini, Ollama, mock) and a native Anthropic adapter (fixture-tested only, no key). `POST /v1/embeddings` for embedding models.
+- Masks PII and secrets before prompts reach a provider, and scores prompt-injection attempts. *(Week 3)*
+- Caches answers (exact and semantic) per tenant. *(Week 3)*
+- Records tokens, cost, TTFT, latency and gateway overhead for every call, shown on a dashboard *(dashboard: Week 4)*.
 
 ## Documentation
 | Doc | Purpose |
@@ -59,14 +59,15 @@ const res = await client.chat.completions.create({
 ```
 
 Notes:
-- Compose reads `.env` in this folder for variable interpolation. A `GROQ_API_KEY` (or `ADMIN_TOKEN`) there is passed to the gateway, so Groq models appear: opt-in. Empty or unset means mock only.
+- Compose reads `.env` in this folder for variable interpolation. A `GROQ_API_KEY` (or `ADMIN_TOKEN`) there is passed to the gateway, so Groq models appear: opt-in. Empty or unset means mock only. `GEMINI_API_KEY` works the same way and adds the Gemini chat and embedding models.
+- `REDIS_URL` enables the shared Redis limiter (compose sets it for the local Redis). Without it the gateway runs per-replica local limits (`GATEWAY_REPLICAS` divides them) and `/readyz` reports `redis: disabled`.
 - Host ports are overridable: `GK_GATEWAY_PORT` (8080), `GK_POSTGRES_PORT` (15432), `GK_REDIS_PORT` (16379).
 - Only the databases (for `pnpm dev` / `pnpm test`): `docker compose up -d postgres redis`.
 - Stop with `docker compose down` (data kept in the `pgdata` volume; `down -v` wipes it).
 - Smoke test of this flow (also run in CI): `bash scripts/compose-smoke.sh`.
 
 ## Deploy your own (Render + Neon)
-Production runs one gateway on Render's free tier with Neon Postgres, both in US East ([ADR-028](docs/DESIGN_DECISIONS.md)). Providers: Groq only.
+Production runs one gateway on Render's free tier with Neon Postgres, both in US East ([ADR-028](docs/DESIGN_DECISIONS.md)). Providers: Groq only until `GEMINI_API_KEY` is set. Optional for Ship #2: set `GEMINI_API_KEY` for Gemini chat and embeddings, and `REDIS_URL` to an Upstash `rediss://` URL for the shared limiter (both are `sync: false` in `render.yaml`; leave `REDIS_URL` empty to run local limits on the single replica). Add a price row first for any new model (migration 0004 covers the defaults).
 
 1. **Neon:** create a project in AWS `us-east-1`. Copy the **direct** connection string (the host has no `-pooler`; the pooler breaks advisory locks and startup parameters). Make it end in `?sslmode=verify-full` (drop `channel_binding=require`; `pg` ignores it).
 2. **Render:** New → Blueprint → select this repo, which creates a **fresh** `gatekeeper-gateway` (free, virginia, Docker, health check `/healthz`, deploys only after CI checks pass). Enter the two prompted secrets: `DATABASE_URL` (the Neon string) and `GROQ_API_KEY`. Migrations run at boot. If a `gatekeeper-gateway` service already exists, first delete `ADMIN_TOKEN`, `MOCK_BASE_URL` and `OLLAMA_BASE_URL` from it: a Blueprint sync keeps env vars it doesn't mention.
@@ -77,4 +78,5 @@ Production runs one gateway on Render's free tier with Neon Postgres, both in US
    pnpm admin key:create --tenant <uuid> --rpm 60 --burst 10 --name first   # prints the gk_ key once
    Remove-Item Env:DATABASE_URL
    ```
-   Pick the plan, budget, rpm and burst to suit. Then verify: `curl https://<app>.onrender.com/v1/models -H "Authorization: Bearer gk_..."`.4. **Check:** `curl https://<your-service>.onrender.com/healthz`. After 15 minutes idle the free instance sleeps and the first request takes about a minute.
+   Pick the plan, budget, rpm and burst to suit. Then verify: `curl https://<app>.onrender.com/v1/models -H "Authorization: Bearer gk_..."`.
+4. **Check:** `curl https://<your-service>.onrender.com/healthz`. After 15 minutes idle the free instance sleeps and the first request takes about a minute.

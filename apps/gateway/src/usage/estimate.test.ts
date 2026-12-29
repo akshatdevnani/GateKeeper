@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { charsToTokens, deltaChars, estimateInputTokens, requestChars } from './estimate.ts';
+import {
+  charsToTokens,
+  deltaChars,
+  estimateImageTokens,
+  estimateInputTokens,
+  requestChars,
+} from './estimate.ts';
+
+describe('image token estimate', () => {
+  it('charges 1600 tokens per image_url part and nothing for text', () => {
+    expect(
+      estimateImageTokens([
+        { role: 'user', content: 'plain' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'x' },
+            { type: 'image_url', image_url: { url: 'a' } },
+            { type: 'image_url', image_url: { url: 'b' } },
+          ],
+        },
+      ]),
+    ).toBe(3200);
+    expect(estimateImageTokens('nope')).toBe(0);
+  });
+});
 
 describe('token estimator', () => {
   it('rounds chars/4 up', () => {

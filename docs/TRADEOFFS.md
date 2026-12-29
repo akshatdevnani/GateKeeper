@@ -24,6 +24,19 @@ Summary of what each decision buys and what it costs. Full reasoning and rejecte
 | Free tiers, one region | $0; low RTT | Cold starts; 3 replicas only proven locally | 017 |
 | Anthropic fixture-only | $0 | Translation never exercised live | 018 |
 | Default `max_tokens` | Bounded reservations | Behaviour differs from raw OpenAI | 019 |
+| Translation at the adapter boundary | Pipeline sees one format; TTFT kept | Anthropic streams are re-serialised; unsupported params dropped | 029 |
+| Pre-commit stream buffering (64 KiB cap, role-only chunks don't commit) | Fallback stays safe for streams | First visible event gates the first byte; a bounded buffer; oversize fails non-retryably | 030 |
+| Retries 2 + breaker + fallback with concrete parameters | Rides out transient and provider failures | Up to 4 × 3 calls per request; stacks with SDK retries; breaker per replica | 030 |
+| Explicit-model fallback on by default | Pinned models survive outages | A request may be served by another model (opt-out header) and reserves the max over candidates | 031 |
+| Strict `gk/smart` | Predictable quality on plans with large models | Never uses a cheaper small model when a large one exists | 031 |
+| Per-replica latency EWMA for `gk/fast` | No shared state on the routing path | Replicas can disagree; cold start has no data (falls back to price) | 031 |
+| Reserve = max cost over candidates | A fallback can never overspend the reservation | Over-reserves, so budget denials come slightly early near the limit | 033 |
+| Fixed-point integer tokens (60000 per token) | Exact refill, no float drift, Lua and local agree | Bounds on rpm, burst and cost; harder to read | 033 |
+| Fail-closed on ambiguous Redis timeouts | Never silently under-counts money | Possible over-count until the next rebuild; no reservation ids | 033 |
+| Recovery drains the replay queue before going healthy | No admits against a counter missing own spend | Slightly longer degraded period | 033 |
+| No cross-model embedding fallback | Vector spaces are never mixed | An embedding-provider outage is visible to the client | 032 |
+
+(ADR-013 and ADR-009 are made concrete by 030 and 033; the table rows above stay valid.)
 
 ## Cross-cutting tensions
 - **Latency vs safety.** Every guardrail and cache lookup adds to overhead. Rule: anything slow gets a timeout and a skip path, and is measured separately.
