@@ -42,8 +42,11 @@ For GitHub login in dev, set `DASHBOARD_URL=http://localhost:5173` on the gatewa
 
 ## Deploy to Vercel
 
-1. Create a project with **Root Directory** `apps/dashboard` (framework: Vite; build `pnpm build`,
-   output `dist`).
+1. Create a project with **Root Directory** `apps/dashboard` (framework: Vite). Leave the
+   install/build/output overrides off: `vercel.json` sets them. The lockfile lives at the repo
+   root, so Vercel can't detect pnpm from this directory and would fall back to `npm install`
+   (no `tsc`); `vercel.json` instead runs pinned `pnpm@12.23.0 install --frozen-lockfile` for
+   this package and its dependencies, then `pnpm run build` into `dist`.
 2. Set `VITE_TURNSTILE_SITE_KEY`.
 3. `vercel.json` rewrites `/api/:path*` and `/readyz` to the gateway and falls back to
    `index.html` for client-side routes. Vercel rewrites need a **literal URL** (no env

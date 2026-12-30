@@ -14,6 +14,11 @@ One entry per completed task, newest first.
 
 ---
 
+## 2026-12-31: Fix the dashboard build on Vercel
+- What: the first Vercel build failed with `tsc: command not found`. With Root Directory `apps/dashboard`, Vercel found no lockfile, ran a plain `npm install` in that folder, and so missed the workspace-root `typescript`. `@types/node` (needed by `vite.config.ts`) was missing for the same reason. Both are now declared as dashboard devDependencies (pinned to the root versions). `vercel.json` sets `installCommand` (`npx pnpm@12.23.0 install --frozen-lockfile --filter @gatekeeper/dashboard...`), `buildCommand` and `outputDirectory`, so Vercel builds from the committed lockfile.
+- Files: `apps/dashboard/package.json`, `apps/dashboard/vercel.json`, `apps/dashboard/README.md`, `pnpm-lock.yaml`.
+- Tests: reproduced the Vercel build in a clean `node:26` container (repo copy without `node_modules`, run from `apps/dashboard`); install, `tsc` and `vite build` pass and produce `dist/`. Dashboard typecheck and 20/20 tests pass; Prettier clean.
+
 ## 2026-12-30: Week 4 part 1, dashboard, playground and `gk/auto` (built locally)
 - What: `gk/auto` router (`routing/auto.ts`); `x-gatekeeper-trace` (`trace.ts`) and the `debug_trace`-only `x-gatekeeper-fault: provider_down`; `server-timing` on every chat response; `GET /api/health/providers`; GitHub OAuth login with signed cookies (`auth/session.ts`, `routes/auth.ts`, `auth/admin-guard.ts`, `ADMIN_DEV_LOGIN` for local dev) and the admin API also at `/api/admin/*`; the stats API and request log (`routes/stats.ts`, `/api/stats/*`, `/api/usage`, `/api/public/stats/*`); playground protection (`routes/playground.ts`: Turnstile, `gk_play` cookie, `limits/ip-limiter.ts`, `TRUST_PROXY_HOPS`); the `demo` plan now allows both tiers (`max_tokens` ≤ 1024); the seed creates a demo tenant and prints `DEMO_API_KEY`; `apps/dashboard` (React + Vite + Recharts: overview, requests, tenants and keys, health, public demo view, playground with scenarios and an animated trace).
 - Why: Week 4 goals: make the invisible pipeline visible (playground, dashboard) and expose cost, latency and cache numbers.
