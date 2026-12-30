@@ -194,7 +194,7 @@ _Built locally 2026-12-30, deploy pending (not ticked until live): dashboard, pu
 - [ ] k6: gateway overhead p50/p95 against fixed-latency mock-provider; sustained RPS across 3 replicas
 - [ ] Chaos run: kill a provider mid-test and report the availability gained from fallbacks
 - [ ] `/playground` (see Showcase): pipeline stages animated from `x-gatekeeper-trace`, plus one-click scenarios
-- [ ] Demo protection: demo key with a $5/month budget (decision 2026-12-30, supersedes $1/day), both tiers, `max_tokens` ≤ 1024, a per-IP limit and Cloudflare Turnstile (ADR-046)
+- [ ] Demo protection: demo key with a $5/month budget (decision 2026-12-30, supersedes $1/day), both tiers, `max_tokens` ≤ 1024, a per-session limit and Cloudflare Turnstile (ADR-046)
 - [ ] README as described in Showcase, ADRs kept current in `docs/DESIGN_DECISIONS.md`, charts in `docs/media/`
 - [ ] 2–3 minute demo video and README GIF
 - [ ] Ship #4, a deep technical post, and the repo pinned first on my GitHub profile

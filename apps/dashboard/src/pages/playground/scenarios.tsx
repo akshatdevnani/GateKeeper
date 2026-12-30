@@ -223,7 +223,7 @@ export function BurstScenario({ ready, onExpired }: ScenarioProps) {
   return (
     <Shell
       title={`Burst of ${BURST_SIZE}`}
-      blurb="Twenty parallel requests against the demo key's per-key limit: expect 429s with Retry-After."
+      blurb="Twenty parallel requests: the per-session playground limit (10/min) and the demo key's rate limit cut in. Expect 429s with Retry-After."
       ready={ready}
       busy={busy}
       error={error}

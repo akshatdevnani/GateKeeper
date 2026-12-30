@@ -131,7 +131,7 @@
 | T-106 | `web.integration` stats: session required (401), `saved_micros` with price lookup, percentiles and nulls, 92-day cap, models/providers/timeseries, keyset pagination (`next_before`) and filters | Integration (real pool) | Pass |
 | T-107 | `web.integration` failure semantics: post-commit stream errors count as failures, client aborts do not, per-row `ceil` makes overview equal the sum of the timeseries buckets | Integration (real pool) | Pass |
 | T-108 | `web.integration` public stats pinned to the demo tenant; the demo-key-must-be-a-demo-tenant guard (playground 503, public stats 404) | Integration (real pool) | Pass |
-| T-109 | `limits/ip-limiter.test.ts` (fixed window, Redis and local fallback, eviction) + `web.integration` playground: cookie required, demo key never exposed, trace header, burst cut by the per-IP limit | Unit + integration | Pass |
+| T-109 | `limits/ip-limiter.test.ts` (fixed window, Redis and local fallback, eviction) + `web.integration` playground: cookie required, demo key never exposed, trace header, burst cut by the per-session limit, the cookie works from another IP (rotating proxy egress), a new session gets its own allowance, old IP-bound cookies are refused | Unit + integration | Pass |
 | T-110 | Dashboard (`apps/dashboard`, Vitest): `api/trace`, `lib/money`, `lib/stats`, playground scenarios, Requests page (stale response ignored), page smoke tests (tenant-id series keys, models fetched after the session) | Unit (jsdom), 20 tests | Pass |
 ## Results
 | Date | Suite | Command | Result |

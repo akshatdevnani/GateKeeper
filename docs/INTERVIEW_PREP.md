@@ -65,7 +65,7 @@ Placeholders are restored through a small rolling buffer that holds back only a 
 A classifier call adds latency and cost to every request, which is exactly what the router exists to cut, and it is itself a failure point. A weighted score (length, code, reasoning keywords, tools, JSON mode) costs microseconds, is deterministic and shows its reasons in the trace. The price is accuracy; the threshold is a guess until measured, and an LLM classifier stays an optional upgrade (ADR-042).
 
 **How does the playground use a real key without exposing it?**
-The demo key lives only in the gateway's environment. The browser passes a Cloudflare Turnstile check and gets a signed, IP-bound `gk_play` cookie (30 min); the gateway attaches the key server-side and runs the normal pipeline, so limits, budget and trace are real. A per-IP fixed-window limit and the demo tenant's $5/month budget cap abuse (ADR-046).
+The demo key lives only in the gateway's environment. The browser passes a Cloudflare Turnstile check and gets a signed `gk_play` session cookie (30 min, a random session id); the gateway attaches the key server-side and runs the normal pipeline, so limits, budget and trace are real. A per-session fixed-window limit and the demo tenant's $5/month budget cap abuse (ADR-046).
 
 **Why a hand-rolled OAuth login and a stateless cookie?**
 The flow is two HTTP calls plus an allowlist; a library or session store would add a dependency or a table for one admin. The cookie is `base64url(json).HMAC`, with the kind in the MAC so a play cookie can't be used as a session. The cost is no per-session revocation (rotate the secret). CSRF is handled by `SameSite=Lax`, JSON-only bodies and an Origin check (ADR-044).
@@ -73,8 +73,8 @@ The flow is two HTTP calls plus an allowlist; a library or session store would a
 **How do you show fallback in a demo without breaking a provider?**
 A `debug_trace`-only fault header makes the first candidate fail with a synthetic 503 before any provider call and without reporting to the circuit breaker, so the real fallback path runs but no real breaker state is poisoned (ADR-043).
 
-**Why does X-Forwarded-For handling matter?**
-The per-IP limit is only as good as the IP. `TRUST_PROXY_HOPS` says how many proxies to trust (2 behind Vercel → Render, 0 otherwise). On direct access a spoofed header only changes the bucket, not the capacity from one source, but rotating values can dodge the limit; the Turnstile cookie and the budget remain (ADR-046).
+**Why did the playground stop binding sessions to an IP?**
+It broke in production. The cookie was tied to an IP hash, but the browser reaches Render through Vercel's rewrite and Cloudflare, and the gateway saw a different Vercel egress IP on almost every request, with `TRUST_PROXY_HOPS` at 2 and at 3. Every Send returned 401. I found it by comparing `remoteAddress` in the Render logs for the session call and the chat call. The fix was to bind the cookie to a random session id and limit per session; abuse is still bounded by one captcha per session, the key's rpm and the $5 budget. Lesson: the client IP behind a chain of proxies you don't control is a guess; prove it from logs before building on it (ADR-046).
 
 **What would you change at 100× scale?**
 _(To write after load testing: likely Redis Cluster, rollup tables / ClickHouse for analytics, shared breaker state, worker threads for guardrails, possibly Go for the proxy core.)_

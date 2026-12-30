@@ -9,12 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createMockServer } from '../../../mock-provider/src/server.ts';
 import { buildApp } from '../app.ts';
+import { signValue } from '../auth/session.ts';
 import { loadConfig } from '../config.ts';
 import { createDatabase } from '../db/database.ts';
 import { migrate } from '../db/migrate.ts';
 import { createKey, createTenant } from '../db/repo.ts';
 import { createTestDatabase } from '../db/test-db.ts';
 import type { TestDatabase } from '../db/test-db.ts';
+import { PLAYGROUND_COOKIE } from './playground.ts';
 
 const silent = { error() {}, info() {}, warn() {} };
 const DASH = 'https://dash.example.com';
@@ -457,7 +459,7 @@ describe('playground', () => {
     turnstileOk = true;
   });
 
-  it('serves chat with the demo key (never exposed) and a trace header, then limits per IP', async () => {
+  it('serves chat with the demo key (never exposed) and a trace header, then limits per session', async () => {
     const created = await app.inject({
       method: 'POST',
       url: '/api/playground/session',
@@ -476,14 +478,30 @@ describe('playground', () => {
     expect(first.headers['x-gatekeeper-trace']).toBeTruthy();
     expect(JSON.stringify(first.headers)).not.toContain(demoKeyRaw);
 
-    // A cookie minted for another IP is refused.
-    expect((await chat(cookie, '10.0.0.77')).statusCode).toBe(401);
+    // The cookie names a session, not an IP: the same cookie works from another address (proxies
+    // rotate egress IPs) and those calls count toward the same per-session limit.
+    expect((await chat(cookie, '10.0.0.77')).statusCode).toBe(200);
 
-    await chat(cookie, '10.0.0.2');
     await chat(cookie, '10.0.0.2');
     const limited = await chat(cookie, '10.0.0.2');
     expect(limited.statusCode).toBe(429);
     expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+    // A fresh session (one more Turnstile solve) has its own allowance, even from the same IP.
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/playground/session',
+      headers: sessionHeaders,
+      payload: JSON.stringify({ turnstileToken: 'ok-token' }),
+      remoteAddress: '10.0.0.2',
+    });
+    expect(
+      (await chat(header(cookiesOf(second.headers['set-cookie'])), '10.0.0.2')).statusCode,
+    ).toBe(200);
+
+    // A validly signed cookie without a session id (the old IP-bound format) is refused.
+    const legacy = `${PLAYGROUND_COOKIE}=${signValue(SECRET, 'play', { ip: 'abc', exp: Math.floor(Date.now() / 1000) + 600 })}`;
+    expect((await chat(legacy, '10.0.0.2')).statusCode).toBe(401);
 
     await app.ready();
     await app.inject({ method: 'GET', url: '/healthz' });

@@ -4,7 +4,7 @@
  * the server: a scope hook resolves it through the normal key resolver and sets `request.auth`, so
  * limits, budgets, guardrails, cache, trace and fault injection behave exactly as for API clients.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ApiError } from '../errors.ts';
@@ -26,7 +26,7 @@ export const PLAYGROUND_COOKIE = 'gk_play';
 export const PLAYGROUND_TTL_S = 30 * 60;
 const TURNSTILE_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const TURNSTILE_TIMEOUT_MS = 3000;
-// Session creation costs a Cloudflare call; cap it per IP independently of the chat limit.
+// Session creation costs a Cloudflare call; cap it per client IP (best effort behind proxies).
 const SESSIONS_PER_MINUTE = 10;
 
 export interface PlaygroundOptions {
@@ -44,8 +44,10 @@ export interface PlaygroundOptions {
   now?: (() => number) | undefined;
 }
 
+// The cookie names a random session, not an IP: behind Vercel → Cloudflare → Render the
+// client IP resolves to rotating Vercel egress addresses, so IP binding broke every session.
 interface PlayPayload extends Signed {
-  ip: string;
+  sid: string;
 }
 
 const sessionBody = z.object({ turnstileToken: z.string().max(2048).optional() });
@@ -110,7 +112,7 @@ export function playgroundRoutes(app: FastifyInstance, opts: PlaygroundOptions):
       serializeCookie(
         PLAYGROUND_COOKIE,
         signValue(secret, 'play', {
-          ip: ipHash(ip),
+          sid: randomBytes(16).toString('base64url'),
           exp: Math.floor(now() / 1000) + PLAYGROUND_TTL_S,
         }),
         { maxAgeS: PLAYGROUND_TTL_S, secure: production },
@@ -123,20 +125,20 @@ export function playgroundRoutes(app: FastifyInstance, opts: PlaygroundOptions):
     (scope, _options, done) => {
       scope.addHook('onRequest', async (request, reply) => {
         void reply.header('cache-control', 'no-store');
-        const ip = request.ip || 'unknown';
         const play = verifyValue<PlayPayload>(
           secret,
           'play',
           parseCookies(request.headers.cookie).get(PLAYGROUND_COOKIE),
           now(),
         );
-        if (!play || play.ip !== ipHash(ip)) {
+        // Cookies from before the switch carry `ip` instead of `sid`: treated as expired.
+        if (!play || typeof play.sid !== 'string' || play.sid === '') {
           throw new ApiError(401, 'Playground session missing or expired.', {
             code: 'playground_session_required',
           });
         }
         if (request.method === 'POST') {
-          const gate = await limiter.hit('pg-chat', ipHash(ip));
+          const gate = await limiter.hit('pg-chat', play.sid);
           if (!gate.allowed) throw tooMany(gate.retryAfterS);
         }
         const auth = await opts.resolveDemo();

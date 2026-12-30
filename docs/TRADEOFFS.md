@@ -46,7 +46,7 @@ Summary of what each decision buys and what it costs. Full reasoning and rejecte
 | Trace as a response header on `debug_trace` keys; fault header skips the provider and the breaker | Playground and tests see real decisions with no extra call or storage; the demo outage cannot poison real breaker state | 4 KB cap (tail dropped); stream traces end at the commit; the demo outage is simulated, not a real provider failure | 043 |
 | Hand-rolled GitHub OAuth + stateless HMAC cookie | No dependency, no session table, same pattern for three cookies | No server-side revocation (rotate the secret); small amount of security code to own | 044 |
 | Stats as SQL over `usage`, no rollups | One source of truth, always exact | Each request scans up to 92 days; public views need a 30 s cache | 045 |
-| Playground: server-side demo key + Turnstile + IP-bound cookie + per-IP fixed window | Real pipeline on show, key never in the browser, bounded abuse | Fixed window admits up to 2× across a boundary; needs a correct `TRUST_PROXY_HOPS`; a captcha dependency | 046 |
+| Playground: server-side demo key + Turnstile + session cookie + per-session fixed window | Real pipeline on show, key never in the browser, bounded abuse, independent of the proxy chain | Fixed window admits up to 2× across a boundary; several captcha solves give several sessions; a captcha dependency | 046 |
 | Demo tenant: $5/month budget, both tiers, `max_tokens` ≤ 1024 | Scenarios (cache, routing, fallback) all work | A determined visitor can use the month's budget; it then returns 429 `budget_exceeded` until the 1st | 046 |
 
 (ADR-013 and ADR-009 are made concrete by 030 and 033; the table rows above stay valid.)
