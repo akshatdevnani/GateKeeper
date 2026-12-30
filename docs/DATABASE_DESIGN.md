@@ -119,6 +119,14 @@ Indexes: HNSW `semantic_cache_embedding_idx (embedding vector_cosine_ops)`, btre
 Lookup: `tenant_id`, `model`, `context_hash`, `embedding_model` equal, `expires_at > now()`, cosine distance ≤ `1 − threshold`; `ORDER BY embedding <=> $q LIMIT 10` in a `MATERIALIZED` CTE, then an exact re-sort and `LIMIT 1`. Expired rows are purged daily in batches of 1000.
 **Pitfall:** HNSW filters after the approximate search, so strict tenant/model filters can return zero rows even when matches exist. Each lookup runs in a transaction with `SET LOCAL hnsw.iterative_scan = relaxed_order`, `hnsw.ef_search = 100` and a `statement_timeout` (the 100 ms lookup deadline); covered by an integration test with 300 nearer rows of another tenant.
 
+## Week 4 part 1: no migration, new read paths
+The dashboard and playground add **no table, column or migration**. Everything is computed from existing tables (ADR-045):
+- **Stats** (`/api/stats/*`, `/api/public/stats/*`) are aggregates over `usage` filtered by `ts >= from AND ts < to` (default 7 days, at most 92), optionally `tenant_id`. The planner uses the month partitions (partition pruning on `ts`) plus the `(tenant_id, ts)` index when a tenant is given and the BRIN `(ts)` index otherwise. `percentile_cont` gives p50/p95; `date_trunc(..., 'UTC')` buckets the timeseries. No rollup tables: at this scale a 92-day scan is cheap, and rollups would add a second source of truth.
+- **Failure predicate** (shared by every query): `status >= 400 OR (error_code IS NOT NULL AND error_code <> 'client_closed_request')`.
+- **`saved_micros`:** for `cache IN ('hit','semantic')` rows, a `LATERAL` lookup of the latest `model_prices` row with `effective_from <= ts` for the row's provider and model, `ceil` per row (like billing), 0 when no price exists.
+- **Request log** (`/api/usage`) is keyset-paginated on `(ts DESC, id DESC)`; the cursor is `"<iso ts>|<id>"`. It joins `tenants` and `api_keys` only for the display name and key prefix; prompts are never stored in `usage`.
+- **Seed:** `pnpm db:seed` now also creates a `demo` tenant (plan `demo`, `monthly_budget_micros` 5 000 000 = $5/month) with the key `seed-playground` (rpm 60, burst 20, `debug_trace = true`) and prints it as `DEMO_API_KEY=gk_…`; the gateway refuses to use a `DEMO_API_KEY` that does not belong to a `demo`-plan `debug_trace` key.
+- **Redis:** the per-IP window counters (`gk:ipw:*`, above) are the only new keys. Sessions are stateless signed cookies, so nothing is stored for them.
 ## Redis keyspace
 `{…}` is a hash tag: keys used by the same Lua script share a slot, so the script stays valid on a cluster.
 
@@ -128,6 +136,7 @@ Lookup: `tenant_id`, `model`, `context_hash`, `embedding_model` equal, `expires_
 | `gk:{t:<tenant>}:spend:<yyyymm>` | integer string (micro-dollars, reserved + settled) | ≈ 35 days | monthly budget counter; month from the request-start UTC timestamp |
 | `gk:{<scope>}:sw:<name>` | hash `{w, cur, prev}` | 2 × window | sliding-window counter (implemented, wired in Week 4) |
 | `gk:{t:<tenant>}:c:<sha256>` | string (JSON `CacheEntry` v1, not compressed; ≤ `CACHE_MAX_ENTRY_BYTES`) | `CACHE_EXACT_TTL_S` (24 h) | exact cache; the hash covers the raw canonical request + tenant + resolved model + masking mode (ADR-034) |
+| `gk:ipw:<name>:<key>:<window>` | integer counter (`INCR` + `PEXPIRE`) | 2 × window (120 s) | per-IP fixed-window limit for the playground (`<name>` = `pg-chat` / session, `<key>` = client IP, `<window>` = epoch-minute); per-replica in-memory map when Redis is down (ADR-046) |
 | `gk:sf:<sha256>` | string | request deadline | optional singleflight lock (**not implemented**) |
 
 A missing `spend` key is never created from a delta: `admit.lua` returns `missing_spend`, the gateway rebuilds it with `SELECT COALESCE(SUM(cost_micros),0) FROM usage` for the tenant and month and seeds it with `SET NX EX`, then retries once (ADR-033). Tenant and key ids may not contain braces or whitespace. Scripts read time with Redis `TIME`.

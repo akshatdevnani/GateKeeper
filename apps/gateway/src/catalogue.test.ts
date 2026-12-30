@@ -69,7 +69,7 @@ describe('GET /v1/models', () => {
   });
 
   it('lists only enabled providers with prefixed ids, then the aliases', async () => {
-    const aliases = ['gk/cheap', 'gk/fast', 'gk/smart'];
+    const aliases = ['gk/cheap', 'gk/fast', 'gk/smart', 'gk/auto'];
     expect(await models({ MOCK_BASE_URL: 'http://127.0.0.1:1/v1', GROQ_API_KEY: 'k' })).toEqual([
       'mock/mock-small',
       'mock/mock-large',

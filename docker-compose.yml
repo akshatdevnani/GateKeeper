@@ -58,6 +58,18 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Dashboard login and public playground; all optional, empty = off (see .env.example).
+      # The container runs with NODE_ENV=production, so the playground also needs TURNSTILE_SECRET
+      # (Cloudflare's always-pass test secret works locally) and ADMIN_DEV_LOGIN is not available.
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      DASHBOARD_URL: ${DASHBOARD_URL:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      ADMIN_GITHUB_LOGINS: ${ADMIN_GITHUB_LOGINS:-}
+      DEMO_API_KEY: ${DEMO_API_KEY:-}
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
+      PLAYGROUND_IP_RPM: ${PLAYGROUND_IP_RPM:-10}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
       # Zero-key demo: the semantic cache embeds with the mock provider unless you choose another model.
       SEMCACHE_EMBEDDING_MODEL: ${SEMCACHE_EMBEDDING_MODEL:-mock/mock-embed}
     ports:

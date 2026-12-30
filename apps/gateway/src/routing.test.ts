@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './errors.ts';
-import { ALIASES, MAX_CANDIDATES, needsOf, planRoute } from './routing.ts';
+import { ALIASES, MAX_CANDIDATES, needsOf, planRoute, planRouteWithInfo } from './routing.ts';
 import type { RoutableModel, RouteNeeds } from './routing.ts';
 import type { PlanName } from './auth/store.ts';
 
 const ALL: RouteNeeds = { tools: true, json: true, vision: true };
+const NONE: RouteNeeds = { tools: false, json: false, vision: false };
 
 function model(
   publicId: string,
@@ -126,7 +127,7 @@ describe('explicit model', () => {
 
 describe('plan tiers', () => {
   it('403s a large-tier model on a small-tier plan, for every such plan', () => {
-    for (const plan of ['free', 'demo'] as const) {
+    for (const plan of ['free'] as const) {
       expect(errorOf(() => route('groq/l', { plan }))).toMatchObject({
         status: 403,
         code: 'model_not_allowed',
@@ -155,7 +156,7 @@ describe('aliases', () => {
 
   it('gk/smart uses large-tier models when the plan allows them, otherwise small ones', () => {
     expect(route('gk/smart')).toEqual(['anth/l', 'groq/l']);
-    expect(route('gk/smart', { plan: 'demo' })).toEqual(['groq/s', 'mockb/s', 'mock/s', 'gem/s']);
+    expect(route('gk/smart', { plan: 'free' })).toEqual(['groq/s', 'mockb/s', 'mock/s', 'gem/s']);
   });
 
   it('respects capabilities and fails clearly when nothing qualifies', () => {
@@ -175,6 +176,75 @@ describe('aliases', () => {
     expect(route('gk/cheap')).not.toContain('mock/embed');
     const unpriced = [model('x/u', 'small'), model('groq/s', 'small')];
     expect(route('gk/cheap', { models: unpriced })).toEqual(['groq/s', 'x/u']);
+  });
+});
+
+describe('gk/auto', () => {
+  const HARD = [
+    { role: 'user', content: 'Prove step by step that the algorithm terminates. Why does it?' },
+  ];
+  const EASY = [{ role: 'user', content: 'What is the capital of France?' }];
+  const auto = (messages: unknown[], options: Parameters<typeof route>[1] = {}): string[] =>
+    planRouteWithInfo(
+      {
+        model: 'gk/auto',
+        plan: options.plan ?? 'internal',
+        needs: { tools: false, json: false, vision: false, ...options.needs },
+        fallback: true,
+        messages,
+      },
+      {
+        models: options.models ?? MODELS,
+        price: (m) => PRICES[m.publicId] ?? Infinity,
+        latency: () => undefined,
+      },
+    ).models.map((m) => m.publicId);
+  const decision = (messages: unknown[], plan: PlanName) =>
+    planRouteWithInfo(
+      {
+        model: 'gk/auto',
+        plan,
+        needs: { tools: false, json: false, vision: false },
+        fallback: true,
+        messages,
+      },
+      { models: MODELS, price: (m) => PRICES[m.publicId] ?? Infinity, latency: () => undefined },
+    ).auto;
+
+  it('puts the chosen tier first (cheapest first) and the other tier after it', () => {
+    expect(auto(HARD)).toEqual(['anth/l', 'groq/l', 'groq/s', 'mockb/s']);
+    expect(auto(EASY)).toEqual(['groq/s', 'mockb/s', 'mock/s', 'gem/s']);
+  });
+
+  it('keeps small-only plans on small models and says why', () => {
+    expect(auto(HARD, { plan: 'free' }).every((id) => id.endsWith('/s'))).toBe(true);
+    expect(decision(HARD, 'free')).toMatchObject({ tier: 'small' });
+    expect(decision(HARD, 'free')?.reasons).toContain('plan_small_only');
+    expect(decision(EASY, 'free')?.reasons).not.toContain('plan_small_only');
+  });
+
+  it('only reports a decision for gk/auto', () => {
+    const info = planRouteWithInfo(
+      { model: 'gk/cheap', plan: 'internal', needs: ALL, fallback: true },
+      { models: MODELS, price: () => 1, latency: () => undefined },
+    );
+    expect(info.auto).toBeUndefined();
+  });
+
+  it('filters by capability and fails clearly when nothing qualifies', () => {
+    expect(auto(EASY, { needs: { json: true } })).not.toContain('anth/s');
+    const none = [model('a/x', 'small', { capabilities: NONE })];
+    expect(errorOf(() => auto(EASY, { models: none, needs: { tools: true } }))).toMatchObject({
+      status: 400,
+      code: 'no_capable_model',
+    });
+  });
+
+  it('falls back to the other tier when the chosen one has no capable model', () => {
+    const list = [model('a/s', 'small'), model('b/l', 'large')];
+    expect(auto(EASY, { models: list })).toEqual(['a/s', 'b/l']);
+    const onlyLarge = [model('b/l', 'large')];
+    expect(auto(EASY, { models: onlyLarge })).toEqual(['b/l']);
   });
 });
 

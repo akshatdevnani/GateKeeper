@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://gatekeeper-gateway-tdte.onrender.com/api/:path*"
+    },
+    {
+      "source": "/readyz",
+      "destination": "https://gatekeeper-gateway-tdte.onrender.com/readyz"
+    },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

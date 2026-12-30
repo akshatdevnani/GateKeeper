@@ -57,6 +57,11 @@ Each Architecture Decision Record captures one decision: its context, the altern
 | 039 | Cache failure policy: every cache error is a miss | Accepted |
 | 040 | A cache hit costs $0 but still consumes a rate-limit token | Accepted |
 | 041 | Semantic cache threshold 0.92 and embed timeout 1000 ms, from measurement | Accepted |
+| 042 | `gk/auto`: heuristic complexity router, no LLM classifier | Accepted |
+| 043 | Debug trace header and fault injection, `debug_trace` keys only | Accepted |
+| 044 | Dashboard auth: hand-rolled GitHub OAuth + HMAC session cookie; admin API on in prod via session only | Accepted |
+| 045 | Stats API: SQL aggregates over `usage`, one failure predicate, per-row `saved_micros` | Accepted |
+| 046 | Playground protection: server-side demo key, Turnstile, IP-bound cookie, per-IP window, demo plan $5/month | Accepted |
 
 ---
 
@@ -280,7 +285,7 @@ Revocation can take up to 30 s to apply.
 Instant revocation is required → Redis pub/sub eviction.
 
 ## ADR-016: GitHub OAuth for the dashboard via same-origin rewrite
-- Status: Accepted · Date: 2026-11-29
+- Status: Accepted (implemented by [ADR-044](#adr-044-dashboard-auth-hand-rolled-github-oauth--hmac-session-cookie-admin-api-on-in-prod-via-session-only)) · Date: 2026-11-29
 ### Context
 The admin token must never reach a browser. Dashboard (Vercel) and gateway (Render) are different sites; browsers block third-party cookies.
 ### Decision
@@ -503,7 +508,7 @@ Slower (about 8 s: two process boots plus 1 s usage flush polling), needs Docker
 Images are about 260 MB (mostly the Node base). The seed key changes on every `up`. Redis runs but is unused until Week 2. Compose is for local use: Render/Koyeb deploys use the `gateway` target with real env.
 
 ## ADR-028: Ship #1 deployment: Render Blueprint (virginia) + Neon direct connection, admin API off in prod
-- Status: Accepted · Date: 2026-12-01 · Supersedes the region part of ADR-017
+- Status: Accepted · Date: 2026-12-01 · Supersedes the region part of ADR-017 · The "admin API off in production" rule is amended by ADR-044 (the token-based API stays off; a GitHub session reaches it)
 ### Decision
 - **Render free web service `gatekeeper-gateway`**, declared in a committed `render.yaml` Blueprint: `runtime: docker`, region `virginia`, `healthCheckPath: /healthz`, `autoDeployTrigger: checksPass`. Render builds the Dockerfile's last stage, so `gateway` is now the final stage (the compose `target:` settings are unaffected) and it sets `HOST=0.0.0.0`; Render injects `PORT`.
 - **Neon Postgres in AWS us-east-1, direct connection** (host without `-pooler`), same region as Render virginia. `DATABASE_POOL_MAX=5` for the free compute. The URL ends in `?sslmode=verify-full`: `pg` 8.23 / `pg-connection-string` 2.14 parse `require` as `verify-full` too (empty `ssl: {}` options, so Node's default `rejectUnauthorized: true` against the system CAs) but emit a deprecation warning, and `channel_binding=require` is parsed and ignored (channel binding is opt-in via `enableChannelBinding`, which we don't set). No code change was needed.
@@ -834,3 +839,124 @@ The one wrong hit (at 0.90): "…5% annual **simple** interest?" matched the bas
 An eligible miss can add up to about 1 s (the embed timeout) before the provider call, in exchange for skipping the whole LLM call on a hit. The gateway-overhead metric now includes embed time on eligible misses, so report it separately. The 0% wrong-hit rate at 0.92 comes from a small 100-item set and is not a guarantee. The latency was measured from India, not Render.
 ### Revisit when
 Latency is measured from Render; the dataset grows; a different embedding model is used.
+
+## ADR-042: `gk/auto`: heuristic complexity router, no LLM classifier
+- Status: Accepted · Date: 2026-12-30 · Extends ADR-031
+### Context
+`gk/cheap`, `gk/fast` and `gk/smart` make the caller choose. A fourth alias should pick the tier from the prompt itself (easy question → small model, hard one → large model), and the playground wants to show that switch. The decision sits on the request path, so it must cost no extra call.
+### Decision
+- **Pure function** `complexityOf(messages, needs)` in `apps/gateway/src/routing/auto.ts` returns `{ score (0..1, two decimals), tier, reasons[] }`. Signals are additive, clamped to 1, and read the **last user message** (text parts included; only the first 20,000 characters are scanned):
+
+| Signal (`reason`) | Weight | Fires when |
+|---|---|---|
+| `long_prompt` / `medium_prompt` | 0.35 / 0.15 | last user message over 1500 / over 600 characters |
+| `code` | 0.30 | a code fence, or at least 3 code-like lines |
+| `reasoning_keywords` | 0.35 (one) / 0.50 (two or more distinct) | prove/proof, step by step, analyse/analyze/analysis, compare, design, debug, optimise/optimize, trade-off, why, derive, evaluate, architecture, refactor |
+| `multi_question` | 0.15 | two or more `?` |
+| `long_conversation` | 0.15 | more than 6 messages |
+| `needs_tools` | 0.20 | the request carries tools |
+| `needs_json` | 0.10 | the request asks for JSON output |
+
+- **Threshold `AUTO_THRESHOLD = 0.5`** (a constant, not an env var): at or above → `large`, below → `small`. One weak signal never reaches it; two signals together do.
+- **Routing:** the chosen tier's eligible models first, cheapest first; the other tier follows as the fallback chain; capability and plan filters apply as for every alias; at most 4 candidates. A plan without a large tier gets small models and the reason `plan_small_only`. `gk/auto` is in `ALIASES` and listed by `/v1/models`. The decision (score, tier, reasons) is part of the route stage of the debug trace (ADR-043); it never reaches a normal key's response or the logs.
+- Verified locally with mock models: an easy prompt scored 0 → small; a hard prompt scored 0.65 (`reasoning_keywords`, `multi_question`) → large.
+### Alternatives
+- **LLM classifier** (a cheap model labels each prompt): better recall on odd phrasing, but it adds an upstream call, cost and 100s of ms to every request just to choose a model, and it can itself fail. Rejected (same reasoning as ADR-037).
+- **Embedding-based classifier:** needs a trained or labelled reference set and an embed call per request. Rejected for now.
+- **Length only:** trivially gameable and misses short hard questions ("prove that…"). Rejected.
+- **Threshold as an env var:** invites tuning without a measurement behind it. Kept as a documented constant until there is data.
+### Consequences
+Free (microseconds, no allocation beyond a few regexes) and explainable (the reasons list says why). It is a heuristic: English keywords only, easy to mislead, and the weights are judgement, not fitted to data.
+### Revisit when
+Real traffic shows the wrong tier being picked often enough to measure, or a labelled set exists to fit weights or train a classifier.
+
+## ADR-043: Debug trace header and fault injection, `debug_trace` keys only
+- Status: Accepted · Date: 2026-12-30 · Implements the `x-gatekeeper-trace` / `x-gatekeeper-fault` items of AGENTS.md
+### Context
+The playground has to show what each pipeline stage decided, and a demo needs a believable "provider outage". Both are powerful: a trace includes a preview of the user's prompt, and a fault switch could be abused to hurt real traffic.
+### Decision
+- **`x-gatekeeper-trace`** (response header) exists only when the authenticated key has `debug_trace` (demo and internal plans; the admin API already enforces that). For every other key `createTrace(false)` returns one shared no-op object, so the hot path does no work and no header is produced. The value is a compact JSON array `[{s, ms, d}]` with stages `auth`, `limits`, `guardrails`, `cache`, `route`, `provider`, `output` (the contract and TypeScript types are `apps/gateway/src/trace.ts`; the dashboard copies the types). Durations come from `performance.now()` deltas, rounded to 0.01 ms.
+- **At most 4 KB, ASCII only:** non-ASCII characters are escaped as `\uXXXX` so any prompt text is a legal header value; when over the cap the tail is dropped and a `{"s":"truncated","d":{"dropped":n}}` marker is appended.
+- **`masked_preview`** (guardrails stage) is the **masked** last user message, first 300 characters (no cut surrogate pairs). It exists **only in this header**: never logged, never stored, never in `usage`. Masking happens first, so the preview shows `<EMAIL_1>`, not the address.
+- **When it is sent:** non-stream responses with the final stages; streams at commit time with the stages known then (the provider stage's `ms` is the time to the first client-visible byte, and there is no output stage); error responses after auth (400 policy block with the injection score, 429 with the limiter's reason, 502) carry it too.
+- **`x-gatekeeper-fault: provider_down`** is honoured only when `auth.debugTrace` is true; for other keys it is ignored and, like every client header here, never forwarded upstream. Effect: the **first candidate's attempt returns a synthetic `UpstreamError` (HTTP 503) without calling the provider**, retries are skipped for it, and the failure is **not reported to the circuit breaker**. The remaining candidates run normally, so the answer comes from the fallback; the trace outcome is `simulated_503` and the usage row shows `fallback = true`.
+- **`server-timing`** (listed in AGENTS.md since Week 1 but never implemented) is now emitted on every chat response, for any key: `gw;dur=<ms>` (total minus upstream) and `upstream;dur=<ms>` when a provider was called. For streams the headers go out with the first byte, so the values are measured up to the commit and carry `desc="to-commit"`. Policy blocks and 429s have no `upstream` entry.
+### Alternatives
+- **Trace for every key behind a flag:** the preview would put prompt text into a header any proxy may log. Rejected; `debug_trace` is limited to demo/internal plans.
+- **Fault injection that really fails the provider (or opens the breaker):** a playground visitor could take a real provider out for every tenant on that replica. Rejected; the fault never touches the provider or the breaker.
+- **Fault as a mock-provider setting only:** not available against Groq in production, so the outage scenario could not run in the public demo. Rejected.
+- **A separate `/debug` endpoint returning the trace:** a second code path to keep in sync with the real pipeline. Rejected; the trace is recorded by the real stages.
+- **Log the trace:** it would persist previews. Rejected.
+### Consequences
+One header carries the whole explanation, and the trace code is a no-op for normal keys. A 4 KB cap can truncate long candidate lists. A `debug_trace` key must be protected like an admin key (ADR-046 keeps the demo key server-side).
+### Revisit when
+A dashboard view of stored traces is wanted (would need a retention and privacy design), or more fault types are needed (slow provider, 429).
+
+## ADR-044: Dashboard auth: hand-rolled GitHub OAuth + HMAC session cookie; admin API on in prod via session only
+- Status: Accepted · Date: 2026-12-30 · Implements ADR-016 · Amends ADR-028 ("admin API off in production")
+### Context
+ADR-016 chose GitHub OAuth with a first-party cookie through Vercel's `/api/*` rewrite. The dashboard now needs tenants, keys and stats in production, where `ADMIN_TOKEN` is deliberately unset (ADR-028).
+### Decision
+- **No new dependency.** `node:crypto` HMAC-SHA256 signs cookies: value = `base64url(JSON payload) + "." + base64url(HMAC(secret, kind + "." + body))`, with a constant-time compare and an `exp` check. `kind` (`session`, `oauth`, `play`) is mixed into the MAC so a cookie of one kind can never be replayed as another. Cookies are parsed by hand (`apps/gateway/src/auth/session.ts`).
+- **Flow:** `GET /api/auth/login` → 302 to GitHub with a random `state`, also in a 10-minute signed `gk_oauth_state` cookie. `GET /api/auth/callback` checks the state, exchanges the code and reads `/user` (5 s timeout each, `fetch`), checks the lower-cased login against `ADMIN_GITHUB_LOGINS`, sets `gk_session` and redirects to `DASHBOARD_URL`. Codes, tokens and cookies are never logged; GitHub errors are logged by class name only. `GET /api/auth/me` → `{login}` or 401; `POST /api/auth/logout` clears the cookie.
+- **Session cookie:** payload `{login, exp}`, `HttpOnly; SameSite=Lax; Path=/; Max-Age=28800` (8 h), `Secure` when `NODE_ENV=production`. Stateless: any replica accepts it, and nothing is stored. The price: a session cannot be revoked before `exp` except by **rotating `SESSION_SECRET`, which logs everyone out**.
+- **Admin routes** (`/admin/*` and the same routes at `/api/admin/*`, plus `/api/stats/*` and `/api/usage`) accept the admin token **or** a valid session. A malformed or wrong `Authorization` header is a 401 even if a cookie is present.
+- **In production the token-based admin API stays off** (`ADMIN_TOKEN` unset), and a signed-in allowlisted GitHub user reaches the admin routes through the session only. So there is no standing secret to leak: logins are individual and expire.
+- **CSRF** for cookie-authenticated mutations: `SameSite=Lax`, a required `content-type: application/json` (`415` otherwise, since browsers cannot send JSON cross-site without a CORS preflight, which the gateway never approves), and, when an `Origin` header is present, it must equal `DASHBOARD_URL`'s origin (`403 origin_not_allowed`); without `DASHBOARD_URL` the Origin must match the `Host`. The admin token needs none of this (browsers never attach it on their own).
+- **Config** (zod, all-or-none): `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `ADMIN_GITHUB_LOGINS` together, plus `SESSION_SECRET` (≥ 32 characters) and `DASHBOARD_URL`. Unset → `/api/auth/*` answers 404 and the dashboard says "login not configured".
+- **`ADMIN_DEV_LOGIN`** (local development only): `GET /api/auth/login` signs that user in without GitHub. Config validation **refuses to boot** with it unless `NODE_ENV=development`, and it needs `SESSION_SECRET`.
+### Alternatives
+- **A library (`@fastify/oauth2`, `@fastify/secure-session`, Auth.js):** more code than needed for one provider and one cookie; the learning goal favours the small hand-written flow. Rejected for now.
+- **Server-side sessions in Redis/Postgres:** allows revocation, adds a store lookup per admin request and a failure mode. Rejected for 8-hour, allowlisted, low-privilege-count admin use.
+- **Admin token pasted into the dashboard:** the token would live in browser memory and be a standing secret. Rejected (ADR-016).
+- **`SameSite=None` and CORS:** third-party cookies are blocked by browsers (ADR-016). Rejected; same-origin through the rewrite.
+- **Enable `ADMIN_TOKEN` in production too:** a standing secret on a public service. Rejected.
+### Consequences
+No session revocation or per-session list; secret rotation is the kill switch. Login depends on GitHub being reachable (502 `oauth_upstream_error` otherwise). The OAuth app needs a callback URL per environment (`<gateway>/api/auth/callback`).
+### Revisit when
+More than a few admins are needed (RBAC, ADR-016), or sessions must be revocable individually.
+
+## ADR-045: Stats API: SQL aggregates over `usage`, one failure predicate, per-row `saved_micros`
+- Status: Accepted · Date: 2026-12-30 · Builds on ADR-010 and ADR-025
+### Context
+The dashboard needs spend per tenant per day, latency percentiles per model, cache mix, errors per provider, fallbacks and "$ saved", plus a request log, without new infrastructure.
+### Decision
+- **Plain SQL over `usage`** (`apps/gateway/src/routes/stats.ts`), no rollup tables, no migration. Every user-controlled value is a bind parameter; the only interpolated text is a fixed allow-listed fragment. Ranges default to the last 7 days and are capped at 92 days (`400` above); `from`/`to` must be ISO 8601; money is integer micro-dollars returned as numbers (safe below 2^53). Percentiles use `percentile_cont`.
+- **Endpoints:** `GET /api/stats/{overview,timeseries,models,providers}` and `GET /api/usage` need a session or admin token; `GET /api/public/stats/{overview,timeseries,models}` need nothing and are **pinned to the demo tenant** (the tenant of `DEMO_API_KEY`; a `tenant` query parameter is ignored), cached 30 s in memory (≤ 200 entries) with `cache-control: public, max-age=30`. Rows never contain prompts or completions (`usage` does not store them).
+- **One failure predicate** for every stat and the log filter: `status >= 400`, **or** an `error_code` other than `client_closed_request`. A stream that dies after the first byte is logged as HTTP 200 with an `error_code`, so counting only `status` would hide post-commit failures; a client abort is not a failure. Per-model latency percentiles exclude failed rows and cache hits (hits are free and reflect cache latency, not the provider's).
+- **`saved_micros`** = for rows with `cache = hit|semantic`, what the original provider call would have cost, from the row's token counts and the `model_prices` row in force at `ts` (a LATERAL lookup of the latest `effective_from <= ts`; no price → 0). The charge mirrors `pricing/cost.ts` (uncached input, cached input, output) and is **rounded up per row** to whole micros, like billing, so the overview total equals the sum of the timeseries buckets.
+- **Request log:** `GET /api/usage?limit&before&tenant&status&cache&provider&from&to`, newest first, keyset pagination on `(ts, id)`: the cursor is `next_before = "<iso>|<id>"`, passed back verbatim as `before`. `status` is an HTTP code or `ok`/`error` (the shared predicate).
+- **Indexes:** the existing `(tenant_id, ts)` and BRIN `(ts)` (ADR-010) are enough at this scale; the always-present time bound keeps partition pruning effective. No new index.
+### Alternatives
+- **Rollup tables or materialised views:** faster at scale, but a refresh job and a migration for a dataset that is small today. Deferred.
+- **ClickHouse or another analytics store:** a new service (ADR-001). Rejected.
+- **Status-only error counting:** hides mid-stream failures. Rejected.
+- **Sum `saved` unrounded and round once:** the overview and the buckets would differ by fractions of a micro. Rejected.
+- **Compute savings in the application from a price snapshot per row:** the row stores only its own cost, and a hit's cost is 0 (ADR-040), so the avoided cost needs the price table. SQL join chosen.
+### Consequences
+Queries scan the range (bounded to 92 days) on every call; the 30 s public cache protects the database from the open endpoints. The public numbers describe the demo tenant only.
+### Revisit when
+A query exceeds the 5 s statement timeout, or the table grows enough that rollups are needed (the first signal: the Overview page getting slow).
+
+## ADR-046: Playground protection: server-side demo key, Turnstile, IP-bound cookie, per-IP window, demo plan $5/month
+- Status: Accepted · Date: 2026-12-30 · Updates the "$1/day budget" line of AGENTS.md (user decision 2026-12-30)
+### Context
+A public playground lets strangers spend a real provider budget through the gateway's own pipeline, and its key has `debug_trace` (previews, fault injection). It must stay cheap, abuse-resistant and must not expose the key.
+### Decision
+- **The demo key never leaves the server.** `DEMO_API_KEY` is resolved through the normal key resolver (same cache, same limits, budgets, guardrails, cache, trace and fault handling as any client). It is accepted **only if it belongs to a `demo`-plan tenant and has `debug_trace`**; otherwise the playground answers 503 and public stats 404 (an error is logged once). So a mistaken env var can never publish a normal tenant.
+- **Turnstile → cookie:** `POST /api/playground/session {turnstileToken}` verifies the token with Cloudflare siteverify (`TURNSTILE_SECRET`, 3 s timeout, client IP included) and sets `gk_play`: a signed (kind `play`) cookie with an **IP hash** (SHA-256 of secret + IP, 16 hex chars) and a **30-minute** expiry, `HttpOnly; SameSite=Lax` (+ `Secure` in production). Session creation is itself limited to 10 per minute per IP (it costs a Cloudflare call). In production without `TURNSTILE_SECRET` the playground is **off**; elsewhere the check is skipped with a warning, so local development needs no keys.
+- **Chat through a prefixed scope:** `POST /api/playground/v1/chat/completions` and `GET /api/playground/v1/models` are the normal `/v1` routes registered under `/api/playground`, behind a hook that requires a valid `gk_play` cookie whose IP hash matches the caller (401 `playground_session_required` otherwise), applies the per-IP limit to POSTs, and sets `request.auth` from the demo key.
+- **Per-IP limit:** fixed window, `PLAYGROUND_IP_RPM` (default **10** per minute), `INCR` + `PEXPIRE` in Redis (shared by replicas) when healthy, a per-replica in-memory map otherwise (`429` with `retry-after`). A fixed window can admit up to 2× the limit across a boundary; acceptable for abuse protection. The sliding-window script in `packages/ratelimit` was not used because it needs more Redis work per request for no benefit here.
+- **Client IP and `TRUST_PROXY_HOPS`:** Fastify's `trustProxy` is `hop < TRUST_PROXY_HOPS` (default **0**: ignore `X-Forwarded-For`). Production sets **2**: Render's proxy adds one hop and the Vercel `/api` rewrite adds another, so the client is the second entry from the right. Vercel overwrites a client-sent `X-Forwarded-For`, so 2 is correct for Vercel → Render. **A client hitting Render directly can spoof the header** and pick any IP, but that buys no extra capacity: the cookie is bound to the IP hash it was issued for, every new cookie costs a Turnstile solve, and the hard caps are the demo key's own rpm and the monthly budget, which do not depend on IP. A wrong hop count in either direction weakens the limit (too low: everyone shares the proxy's IP; too high: spoofable), so it must be re-verified if the proxy chain changes. The value is documented, not auto-detected.
+- **Demo plan (changed):** `demo` now allows **both tiers** (so `gk/auto` can visibly switch), with `maxMaxTokens` still **1024** (default 512). The demo tenant's budget is **$5 per month**, the existing monthly mechanism, instead of the "$1/day" line in AGENTS.md (user decision 2026-12-30): there is no daily-budget mechanism, and adding one only for the demo was not worth the code. `pnpm db:seed` creates a local `demo` tenant (plan `demo`, $5, `debug_trace` key, rpm 60 / burst 20) and prints `DEMO_API_KEY=…` once; production creates the tenant and key with `pnpm admin` against Neon and sets `DEMO_API_KEY` on Render.
+### Alternatives
+- **Put the demo key in the browser:** trivially extractable, and it has `debug_trace`. Rejected.
+- **Captcha on every request:** hurts the scenarios (a 20-request burst). Rejected for one solve per 30 minutes.
+- **A cookie not bound to an IP:** a solved captcha could be shared or sold. Rejected; the IP binding is cheap.
+- **A daily $1 budget:** needs a second budget window in the Lua script and the rebuild logic. Rejected for the monthly $5 cap, with the per-IP limit and the key's rpm bounding the rate.
+- **Trusting `X-Forwarded-For` blindly (`trustProxy: true`):** every client could choose its own IP. Rejected for an explicit hop count.
+- **A separate demo gateway deployment:** a second service to run and pay for. Rejected.
+### Consequences
+The public demo's worst case is bounded by the demo tenant's $5 monthly budget and rpm, independent of IP games; once the budget is spent the playground answers `429 budget_exceeded` until the next UTC month (acceptable, and itself demonstrable). A visitor behind a changing IP (mobile) must re-pass Turnstile. With Redis down, the IP limit is per replica.
+### Revisit when
+Abuse appears despite the caps, the proxy chain changes (re-verify `TRUST_PROXY_HOPS`), or a daily budget mechanism is built for other reasons.

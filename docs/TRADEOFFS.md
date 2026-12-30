@@ -42,6 +42,12 @@ Summary of what each decision buys and what it costs. Full reasoning and rejecte
 | Fail-closed on ambiguous Redis timeouts | Never silently under-counts money | Possible over-count until the next rebuild; no reservation ids | 033 |
 | Recovery drains the replay queue before going healthy | No admits against a counter missing own spend | Slightly longer degraded period | 033 |
 | No cross-model embedding fallback | Vector spaces are never mixed | An embedding-provider outage is visible to the client | 032 |
+| `gk/auto`: a weighted heuristic score, threshold 0.5 | ~0 ms, deterministic, free, explainable in the trace | Misjudges prompts it has no signal for; no feedback loop | 042 |
+| Trace as a response header on `debug_trace` keys; fault header skips the provider and the breaker | Playground and tests see real decisions with no extra call or storage; the demo outage cannot poison real breaker state | 4 KB cap (tail dropped); stream traces end at the commit; the demo outage is simulated, not a real provider failure | 043 |
+| Hand-rolled GitHub OAuth + stateless HMAC cookie | No dependency, no session table, same pattern for three cookies | No server-side revocation (rotate the secret); small amount of security code to own | 044 |
+| Stats as SQL over `usage`, no rollups | One source of truth, always exact | Each request scans up to 92 days; public views need a 30 s cache | 045 |
+| Playground: server-side demo key + Turnstile + IP-bound cookie + per-IP fixed window | Real pipeline on show, key never in the browser, bounded abuse | Fixed window admits up to 2× across a boundary; needs a correct `TRUST_PROXY_HOPS`; a captcha dependency | 046 |
+| Demo tenant: $5/month budget, both tiers, `max_tokens` ≤ 1024 | Scenarios (cache, routing, fallback) all work | A determined visitor can use the month's budget; it then returns 429 `budget_exceeded` until the 1st | 046 |
 
 (ADR-013 and ADR-009 are made concrete by 030 and 033; the table rows above stay valid.)
 
@@ -50,3 +56,4 @@ Summary of what each decision buys and what it costs. Full reasoning and rejecte
 - **Availability vs cost control.** Hybrid Redis mode and fallbacks favour availability; reservations and budget blocks favour cost. Money limits never fail open entirely.
 - **Hit rate vs correctness.** Lower similarity thresholds save more and are wrong more often. Report both numbers.
 - **Simplicity vs learning goals.** Partitioning, a hand-written breaker and the Anthropic translation are partly chosen to learn; each has a cut-line position if time runs short.
+- **Showable vs safe.** The playground has to run the real pipeline on a real key in public. Every shortcut that would make it easier (browser-held key, open CORS, trusting any forwarded IP) is refused; the cost is more moving parts (Turnstile, cookies, proxy hops).

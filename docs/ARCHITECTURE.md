@@ -27,13 +27,13 @@ flowchart LR
 ```
 
 ## 2. Request pipeline
-Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages + placeholder map, cache decision, route plan, usage, `trace[]`). Stages are plain async functions run in a fixed order; a stage can **short-circuit** (401, 429, 400, cache hit), which jumps straight to the response and logging. Every stage appends `{stage, decision, ms}` to `trace[]`, which feeds `x-gatekeeper-trace` and the playground.
+Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages + placeholder map, cache decision, route plan, usage, `trace[]`). Stages are plain async functions run in a fixed order; a stage can **short-circuit** (401, 429, 400, cache hit), which jumps straight to the response and logging. For `debug_trace` keys only, every stage appends `{s, ms, d}` to a trace (`trace.ts`; a shared no-op for every other key), which becomes the `x-gatekeeper-trace` header and drives the playground ([ADR-043](DESIGN_DECISIONS.md)).
 
 1. **Auth** — hash the bearer key, look it up in an in-process LRU (30 s TTL), fall back to Postgres. `401` on failure.
 2. **Limits** *(implemented, [ADR-033](DESIGN_DECISIONS.md))* — one Redis Lua script (`admit.lua`): token-bucket refill/check/decrement **and** budget reservation, using Redis `TIME`, validate-then-write so a denial changes nothing. `429` (`rate_limit_exceeded` or `budget_exceeded`) with `retry-after` and `x-ratelimit-*`. The reserve is the max cost over all route candidates. Without Redis, a per-replica local bucket takes over.
 3. **Input guardrails** *(implemented, [ADR-036](DESIGN_DECISIONS.md), [ADR-037](DESIGN_DECISIONS.md))* — mask PII/secrets with per-request placeholders (detection always runs, even with `PII_MASKING=off`), then score injection on the raw prompt; `400 policy_violation` at or above `INJECTION_THRESHOLD` when `INJECTION_ACTION=block`. Runs after admission, so a blocked request holds no reservation.
 4. **Cache** *(implemented, [ADR-034](DESIGN_DECISIONS.md), [ADR-035](DESIGN_DECISIONS.md), [ADR-039](DESIGN_DECISIONS.md))* — exact (Redis; key from the **raw** request, tenant, resolved model and masking mode) then semantic (pgvector; embed ≤ 1000 ms, lookup ≤ 100 ms) if eligible. Hit → respond at $0 (JSON, or SSE replay if streaming); header `x-gatekeeper-cache: hit|semantic`. Any cache error is a miss ([ADR-039](DESIGN_DECISIONS.md)). A hit still consumes a rate-limit token ([ADR-040](DESIGN_DECISIONS.md)).
-5. **Route** *(implemented, [ADR-031](DESIGN_DECISIONS.md))* — plan → allowed tiers; alias (`gk/cheap`, `gk/fast`, `gk/smart`) or explicit model → ordered candidate list (max 4) filtered by capability, tier and plan. Explicit models get same-tier substitutes on other providers unless `x-gatekeeper-fallback: off`.
+5. **Route** *(implemented, [ADR-031](DESIGN_DECISIONS.md))* — plan → allowed tiers; alias (`gk/cheap`, `gk/fast`, `gk/smart`, and `gk/auto`: a prompt-complexity score picks the tier, [ADR-042](DESIGN_DECISIONS.md)) or explicit model → ordered candidate list (max 4) filtered by capability, tier and plan. Explicit models get same-tier substitutes on other providers unless `x-gatekeeper-fallback: off`.
 6. **Provider** *(implemented, [ADR-030](DESIGN_DECISIONS.md))* — per candidate: up to 3 calls with full-jitter backoff inside a 60 s start deadline; each call takes a fresh breaker permit; a retryable or fallback-eligible failure moves on. For streams the attempt includes reading to the first client-visible event, so **no fallback after the first byte is sent** and role-only chunks don't count as output.
 7. **Output guardrails** *(implemented)* — restore placeholders (per-field stream restorers holding back only a possible partial placeholder; JSON-safe restore for structured output), warn-log PII the session did not issue, validate `response_format` on non-stream responses (`502 response_format_violation`, [ADR-038](DESIGN_DECISIONS.md)).
 8. **After response (off the hot path)** — reconcile budget *(implemented: order-independent settlement from the usage emit)*, write cache entries (background; only `stop`, single-choice, no tools, no raw PII, valid `response_format`), enqueue usage row, end span.
@@ -43,7 +43,7 @@ Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages
 |---|---|---|
 | `apps/gateway` | HTTP, config validation, pipeline wiring, admin API, OAuth, usage writer, headers/trace | Provider protocol details |
 | `apps/mock-provider` | Deterministic OpenAI-compatible server: latency, errors, timeouts, slow streams, missing usage | — |
-| `apps/dashboard` | Charts, public demo view, admin view, playground UI | Holding secrets |
+| `apps/dashboard` | Charts, public demo view, admin pages (requests, tenants and keys), health page, playground UI (React + Vite; built locally, deploy pending) | Holding secrets: it has no API key, only cookies |
 | `packages/sse-proxy` | Robust SSE parsing (split lines, UTF-8 boundaries), backpressure, two-way abort, "first byte sent" flag | OpenAI/Anthropic semantics |
 | `packages/providers` | Adapter interface (`chat`, `embeddings`), OpenAI-compatible client and Anthropic translation ([ADR-029](DESIGN_DECISIONS.md)), typed `UpstreamError`, `withRetries`, per-provider `CircuitBreaker` | Limits, caching, accounting, choosing candidates |
 | `packages/ratelimit` | Lua scripts (`admit`, `reconcile`, sliding window), typed Redis wrapper, `LocalBucket` (same fixed-point maths) | HTTP |
@@ -52,7 +52,7 @@ Each request gets a `RequestContext` (ids, tenant, key, timings, masked messages
 | Redis | Buckets, monthly spend counters, exact cache | Source of truth for money |
 | Postgres | Tenants, keys, prices, usage, semantic cache | Hot-path counters |
 
-The gateway wires these in `apps/gateway`: `plans.ts` / `models.ts` / `routing.ts` / `latency.ts` (routing policy and per-replica EWMA), `routes/upstream.ts` (`runCandidates`: retries, breaker permits, fallback loop), `routes/chat-attempt.ts` (one attempt incl. the pre-commit stream), `routes/admission.ts` and `limits/limits.ts` (Redis, local and degraded limiter), `guardrails/` (`input.ts` PII mask + injection, `injection.ts`, `output.ts` restore and stream rewriter, `response-format.ts`, `cache-gate.ts` what may be stored or served), `cache/` (`stage.ts` the cache stage, `setup.ts` wiring and daily purge, `embedder.ts`) and `routes/chat-replay.ts` (JSON/SSE replay of a hit).
+The gateway wires these in `apps/gateway`: `plans.ts` / `models.ts` / `routing.ts` / `latency.ts` (routing policy and per-replica EWMA), `routes/upstream.ts` (`runCandidates`: retries, breaker permits, fallback loop), `routes/chat-attempt.ts` (one attempt incl. the pre-commit stream), `routes/admission.ts` and `limits/limits.ts` (Redis, local and degraded limiter), `guardrails/` (`input.ts` PII mask + injection, `injection.ts`, `output.ts` restore and stream rewriter, `response-format.ts`, `cache-gate.ts` what may be stored or served), `cache/` (`stage.ts` the cache stage, `setup.ts` wiring and daily purge, `embedder.ts`) and `routes/chat-replay.ts` (JSON/SSE replay of a hit). Week 4 adds `trace.ts` (trace contract and header), `routing/auto.ts` (`gk/auto` scoring), `routes/provider-health.ts`, `auth/session.ts` (signed cookies, CSRF check), `auth/admin-guard.ts`, `routes/auth.ts` (OAuth), `routes/stats.ts` (stats and request log), `routes/playground.ts` and `limits/ip-limiter.ts`.
 
 Packages never import from `apps/`.
 
@@ -87,7 +87,7 @@ sequenceDiagram
   G->>DB: batched usage insert
   Note over C,G: Client disconnect → abort upstream, log partial usage
 ```
-Headers such as `x-gatekeeper-provider` are sent with the first byte, which is safe because fallback can't happen after it. Final stream timings can't be added as headers afterwards; they're recorded in the usage row.
+Headers such as `x-gatekeeper-provider` are sent with the first byte, which is safe because fallback can't happen after it. Final stream timings can't be added as headers afterwards; they're recorded in the usage row. `server-timing` and `x-gatekeeper-trace` for streams are therefore measured up to the commit (`desc="to-commit"`; the trace has no output stage).
 
 ## 5. Degraded modes
 | Dependency down | Behaviour |
@@ -101,13 +101,32 @@ Headers such as `x-gatekeeper-provider` are sent with the first byte, which is s
 ## 6. Cross-cutting concerns
 **Scalability:** scale on concurrent connections (SSE is long-lived), with a per-key concurrent-stream cap. Redis is the shared hot spot (one Lua call + one GET per request). Usage dashboards read rollups before raw partitions.
 
-**Security:** keys stored as SHA-256 + 8-char prefix; admin token never reaches a browser (dashboard uses GitHub OAuth session via same-origin Vercel rewrite); pino redaction of auth headers; tenant id in every cache key and semantic query; fault-injection header honoured only for `debug_trace` keys; body-size, message-count and `max_tokens` caps; CORS closed except `/playground/*` and `/public/*`; playground keeps the demo key server-side behind Turnstile + per-IP limits.
+**Security:** keys stored as SHA-256 + 8-char prefix; admin token never reaches a browser (dashboard uses GitHub OAuth session via same-origin Vercel rewrite); pino redaction of auth headers; tenant id in every cache key and semantic query; fault-injection header honoured only for `debug_trace` keys; body-size, message-count and `max_tokens` caps; no CORS (the dashboard is same-origin through the Vercel rewrite); cookie-authenticated mutations need a JSON content type and the dashboard `Origin` ([ADR-044](DESIGN_DECISIONS.md)); the playground keeps the demo key server-side behind Turnstile, an IP-bound cookie and a per-IP limit ([ADR-046](DESIGN_DECISIONS.md)).
 
 **Performance (p95 15 ms budget):** auth LRU ≈ 0 ms · Lua 1–3 ms · PII scan 0.5–3 ms · exact cache 1–2 ms · JSON 1–3 ms. Keep-alive connection pools per provider (`undici`). Parse the body once. Semantic lookup (embedding call) is measured and reported separately.
 
 ## 6a. Deployment (Ship #1, [ADR-028](DESIGN_DECISIONS.md))
-One Render free web service (`render.yaml`, region virginia, Docker, final Dockerfile stage `gateway`) talks to Neon Postgres (AWS us-east-1) over its direct connection with verified TLS, and to Groq. Render injects `PORT`; the image sets `HOST=0.0.0.0`. Migrations run at boot. Redis (Upstash) arrives with Ship #2: the Blueprint already declares an optional `REDIS_URL` and `GEMINI_API_KEY` (both `sync: false`) and `GATEWAY_REPLICAS=1`; without them the deployed gateway runs the local limiter and Groq only. The admin API is disabled; keys are minted locally with `pnpm admin` against Neon.
+One Render free web service (`render.yaml`, region virginia, Docker, final Dockerfile stage `gateway`) talks to Neon Postgres (AWS us-east-1) over its direct connection with verified TLS, and to Groq. Render injects `PORT`; the image sets `HOST=0.0.0.0`. Migrations run at boot. Redis (Upstash) arrives with Ship #2: the Blueprint already declares an optional `REDIS_URL` and `GEMINI_API_KEY` (both `sync: false`) and `GATEWAY_REPLICAS=1`; without them the deployed gateway runs the local limiter and Groq only. The token-based admin API is disabled; keys are minted locally with `pnpm admin` against Neon. For the dashboard (Week 4, built locally, deploy pending) the Blueprint also declares the GitHub login, `SESSION_SECRET`, `DASHBOARD_URL`, `DEMO_API_KEY`, `TURNSTILE_SECRET`, `PLAYGROUND_IP_RPM` and `TRUST_PROXY_HOPS=2` variables; see section 6b.
 
+## 6b. Dashboard, login and playground (Week 4 part 1, [ADR-044](DESIGN_DECISIONS.md) to [ADR-046](DESIGN_DECISIONS.md))
+```mermaid
+flowchart LR
+  B[Browser] -->|/api/* same origin| V[Vercel rewrite]
+  V --> GW
+  subgraph GW[Gateway]
+    AU2["/api/auth/*<br/>GitHub OAuth, gk_session"]
+    AD["/api/admin/*, /api/stats/*, /api/usage<br/>token or session"]
+    PS["/api/public/stats/*<br/>demo tenant, 30 s cache"]
+    PG["/api/playground/*<br/>Turnstile, gk_play, per-IP limit"] --> CH["normal /v1 chat + models<br/>demo key from env"]
+    HP["/api/health/providers"]
+  end
+```
+- **Browser never holds a secret.** Admin pages use the signed `gk_session` cookie (8 h, GitHub allowlist). The public playground uses a `gk_play` cookie (30 min, bound to the caller's IP hash) obtained after a Cloudflare Turnstile check; the demo key (`DEMO_API_KEY`, a `demo`-plan `debug_trace` key) is injected server-side by a scope hook, so the playground exercises exactly the same pipeline, limits and budget as an API client.
+- **Admin surface:** `/admin/*` (scripts) and `/api/admin/*` (dashboard) are the same routes. Both accept `ADMIN_TOKEN` or a session; in production only the session path exists because `ADMIN_TOKEN` is unset.
+- **Stats** are plain SQL over `usage` (no rollups): overview, timeseries, models, providers and a keyset-paginated request log; public variants are pinned to the demo tenant and cached 30 s.
+- **Health page:** `GET /api/health/providers` returns this replica's breaker states and latency EWMA (per replica, so different calls may answer for different replicas) next to `/readyz`.
+- **Client IP:** `TRUST_PROXY_HOPS` (default 0 = ignore `X-Forwarded-For`; 2 behind Vercel → Render) feeds the per-IP limit; see ADR-046 for why spoofing on direct access gains no capacity.
+- **Local dev:** the Vite dev server proxies `/api` and `/readyz` to the gateway (`GATEWAY_URL`, default `http://127.0.0.1:8080`); `ADMIN_DEV_LOGIN` signs in without GitHub (development only).
 ## 7. Edge cases and failure scenarios
 **Streaming:** SSE events and multi-byte UTF-8 split across TCP chunks · upstream error after 200 (no fallback; send error event, log `partial`) · missing usage chunk (estimate + flag) · client abort before/after first byte · slow client (respect `drain`, cap buffer) · upstream stall (idle timeout separate from deadline) · tool-call argument deltas · PII placeholder split across chunks.
 

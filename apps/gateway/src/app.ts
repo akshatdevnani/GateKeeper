@@ -9,6 +9,14 @@ import type { Config } from './config.ts';
 import type { AppDatabase } from './db/database.ts';
 import { installErrorHandlers, replyWithError, sendOpenAIError } from './errors.ts';
 import { adminRoutes } from './routes/admin.ts';
+import { authRoutes } from './routes/auth.ts';
+import type { FetchLike } from './routes/auth.ts';
+import { playgroundRoutes } from './routes/playground.ts';
+import { statsRoutes } from './routes/stats.ts';
+import { createAdminGuard } from './auth/admin-guard.ts';
+import { hashApiKey } from './auth/keys.ts';
+import { createSessions } from './auth/session.ts';
+import { createIpLimiter } from './limits/ip-limiter.ts';
 import { chatRoutes } from './routes/chat.ts';
 import { embeddingsRoutes } from './routes/embeddings.ts';
 import { BreakerRegistry } from './routes/upstream.ts';
@@ -20,6 +28,7 @@ import type { ChatRouteOptions } from './routes/chat.ts';
 import { createReadiness, healthRoutes } from './routes/health.ts';
 import type { Readiness } from './routes/health.ts';
 import { modelRoutes } from './routes/models.ts';
+import { providerHealthRoutes } from './routes/provider-health.ts';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -34,6 +43,8 @@ export interface BuildAppOptions {
   logStream?: Writable;
   /** Tests only: extra headers for upstream requests (e.g. mock fault knobs). */
   upstreamHeaders?: ChatRouteOptions['upstreamHeaders'];
+  /** Tests only: replaces `fetch` for GitHub OAuth and Cloudflare Turnstile calls. */
+  fetch?: FetchLike;
 }
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -46,12 +57,18 @@ function buildLoggerOptions(
 ): FastifyServerOptions['logger'] {
   const options = {
     level: config.logLevel,
-    redact: ['req.headers.authorization', 'req.headers["x-api-key"]'],
+    redact: [
+      'req.headers.authorization',
+      'req.headers["x-api-key"]',
+      'req.headers.cookie',
+      'res.headers["set-cookie"]',
+    ],
     serializers: {
       // Headers are only logged at debug/trace; redaction above covers credentials.
       req: (req: FastifyRequest) => ({
         method: req.method,
-        url: req.url,
+        // OAuth callbacks carry a one-time code and the state in the query string.
+        url: req.url.replace(/([?&](?:code|state)=)[^&]*/g, '$1[redacted]'),
         host: req.host,
         remoteAddress: req.ip,
         ...(config.logLevel === 'debug' || config.logLevel === 'trace'
@@ -75,9 +92,10 @@ function generateRequestId(req: { headers: IncomingHttpHeaders }): string {
 }
 
 export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance {
-  const app = Fastify({
+  const serverOptions: FastifyServerOptions = {
     logger: buildLoggerOptions(config, opts.logStream),
     bodyLimit: config.bodyLimitBytes,
+    trustProxy: config.trustProxyHops > 0 ? (_addr, hop) => hop < config.trustProxyHops : false,
     requestIdHeader: false,
     logController: new LogController({ requestIdLogLabel: 'request_id' }),
     genReqId: generateRequestId,
@@ -87,7 +105,8 @@ export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance
       void reply.header('x-request-id', req.id || generateRequestId(req));
       replyWithError(error, req, reply);
     },
-  });
+  };
+  const app = Fastify(serverOptions);
 
   app.decorate('readiness', createReadiness());
 
@@ -175,30 +194,98 @@ export function buildApp(config: Config, opts: BuildAppOptions): FastifyInstance
   // In-memory per replica (ADR-013): one breaker per provider and one latency EWMA per model.
   const breakers = new BreakerRegistry(config.breaker, app.log);
   const latency = new LatencyTracker();
+  providerHealthRoutes(app, { catalogue, breakers, latency });
+  const shared = {
+    catalogue,
+    config,
+    breakers,
+    latency,
+    usage: db.usageWriter,
+    prices: db.priceBook,
+    inflight,
+    upstreamHeaders: opts.upstreamHeaders,
+  };
   // Auth is a hook of this encapsulated scope, not a URL test: it runs for every route
   // registered here, however the router normalised the request target.
   void app.register((v1, _options, done) => {
     v1.addHook('onRequest', authenticate);
     modelRoutes(v1, catalogue);
-    const shared = {
-      catalogue,
-      config,
-      breakers,
-      latency,
-      usage: db.usageWriter,
-      prices: db.priceBook,
-      inflight,
-      upstreamHeaders: opts.upstreamHeaders,
-    };
     chatRoutes(v1, { ...shared, cache: cache.stage });
     embeddingsRoutes(v1, shared);
     done();
   });
-  if (config.adminToken !== undefined && pool) {
-    adminRoutes(app, {
-      pool,
-      adminToken: config.adminToken,
-      evictKeyHash: (hash) => resolver.evictKeyHash(hash),
+
+  // Dashboard login and operator routes (ADR-044). Cookie features need SESSION_SECRET.
+  const secret = config.sessionSecret;
+  const sessions =
+    secret !== undefined && (config.oauth || config.adminDevLogin !== undefined)
+      ? createSessions({ secret, secure: config.nodeEnv === 'production' })
+      : undefined;
+  if (secret !== undefined && sessions) {
+    authRoutes(app, { config, sessions, secret, fetch: opts.fetch });
+  }
+  const guard =
+    config.adminToken !== undefined || sessions
+      ? createAdminGuard({
+          adminToken: config.adminToken,
+          sessions,
+          dashboardUrl: config.dashboardUrl,
+        })
+      : undefined;
+  // Demo key and tenant resolution: server-side only (ADR-046).
+  const demoKey = config.demoApiKey;
+  let warnedNotDemo = false;
+  // Only a demo-plan tenant with a debug_trace key may ever be served publicly.
+  const resolveDemo =
+    demoKey === undefined
+      ? undefined
+      : async () => {
+          try {
+            const ctx = await resolver.resolve(hashApiKey(demoKey));
+            if (ctx && (ctx.plan !== 'demo' || !ctx.debugTrace)) {
+              if (!warnedNotDemo) {
+                warnedNotDemo = true;
+                app.log.error(
+                  'DEMO_API_KEY does not belong to a demo-plan tenant with a debug_trace key; playground and public stats are disabled',
+                );
+              }
+              return undefined;
+            }
+            return ctx;
+          } catch (err) {
+            app.log.error({ err }, 'demo key lookup failed');
+            return undefined;
+          }
+        };
+  if (pool) {
+    if (guard) {
+      adminRoutes(app, { pool, guard, evictKeyHash: (hash) => resolver.evictKeyHash(hash) });
+    }
+    if (guard || resolveDemo) {
+      statsRoutes(app, {
+        pool,
+        guard,
+        resolveDemoTenant: resolveDemo && (async () => (await resolveDemo())?.tenantId),
+      });
+    }
+  }
+
+  // Public playground (ADR-046).
+  if (secret !== undefined && resolveDemo) {
+    playgroundRoutes(app, {
+      config,
+      secret,
+      limiter: createIpLimiter({
+        limit: config.playgroundIpRpm,
+        redis: () => limits.redis,
+        healthy: () => limits.state() === 'ok',
+      }),
+      resolveDemo,
+      registerV1: (scope) => {
+        modelRoutes(scope, catalogue);
+        chatRoutes(scope, { ...shared, cache: cache.stage });
+      },
+      fetch: opts.fetch,
     });
   }
   return app;

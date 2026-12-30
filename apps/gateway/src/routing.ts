@@ -6,6 +6,8 @@
  *    providers that can do what the request needs (tools, JSON output, images), cheapest first;
  *    the client can switch that off with `x-gatekeeper-fallback: off`;
  *  - `gk/cheap`, `gk/fast` and `gk/smart` pick from every model the plan allows;
+ *  - `gk/auto` scores the prompt (ADR-042): large tier for complex prompts, small otherwise, the
+ *    other tier as fallback;
  *  - plan tiers are enforced here (403), and the list is capped so one request cannot fan out
  *    across the whole catalogue.
  *
@@ -13,12 +15,14 @@
  * unit-testable.
  */
 import { ApiError } from './errors.ts';
+import { complexityOf } from './routing/auto.ts';
+import type { Complexity } from './routing/auto.ts';
 import type { Capabilities } from './models.ts';
 import { PLANS } from './plans.ts';
 import type { Tier } from './plans.ts';
 import type { PlanName } from './auth/store.ts';
 
-export const ALIASES = ['gk/cheap', 'gk/fast', 'gk/smart'] as const;
+export const ALIASES = ['gk/cheap', 'gk/fast', 'gk/smart', 'gk/auto'] as const;
 export type Alias = (typeof ALIASES)[number];
 
 /** Upper bound on candidates per request (each may cost up to `RETRY_MAX + 1` upstream calls). */
@@ -49,6 +53,16 @@ export interface RouteRequest {
   readonly plan: PlanName;
   /** False when the client sent `x-gatekeeper-fallback: off`. */
   readonly fallback: boolean;
+  /** The request's messages; only `gk/auto` reads them. */
+  readonly messages?: readonly unknown[] | undefined;
+}
+
+/** A `gk/auto` decision, for the debug trace (`reasons` may include `plan_small_only`). */
+export type AutoDecision = Complexity;
+
+export interface RouteResult<M> {
+  readonly models: M[];
+  readonly auto?: AutoDecision;
 }
 
 export function isAlias(model: string): model is Alias {
@@ -104,6 +118,14 @@ export function planRoute<M extends RoutableModel>(
   request: RouteRequest,
   deps: RouterDeps<M>,
 ): M[] {
+  return planRouteWithInfo(request, deps).models;
+}
+
+/** Same as `planRoute`, plus the `gk/auto` decision when that alias was requested. */
+export function planRouteWithInfo<M extends RoutableModel>(
+  request: RouteRequest,
+  deps: RouterDeps<M>,
+): RouteResult<M> {
   const allowedTiers = PLANS[request.plan].tiers;
   const chat = deps.models.filter((m) => m.kind === 'chat');
   const price = (m: M): number | undefined => {
@@ -114,6 +136,7 @@ export function planRoute<M extends RoutableModel>(
 
   if (isAlias(request.model)) {
     let ordered: M[];
+    let auto: AutoDecision | undefined;
     switch (request.model) {
       case 'gk/cheap':
         ordered = sortBy(eligible, price);
@@ -128,6 +151,28 @@ export function planRoute<M extends RoutableModel>(
         ordered = sortBy(large.length > 0 ? large : eligible, price);
         break;
       }
+      case 'gk/auto': {
+        // Chosen tier first, cheapest first; the other tier follows as the fallback.
+        const scored = complexityOf(request.messages ?? [], request.needs);
+        const planHasLarge = allowedTiers.includes('large');
+        const reasons =
+          scored.tier === 'large' && !planHasLarge
+            ? [...scored.reasons, 'plan_small_only']
+            : scored.reasons;
+        const tier: Tier = scored.tier === 'large' && planHasLarge ? 'large' : 'small';
+        auto = { score: scored.score, tier, reasons };
+        ordered = [
+          ...sortBy(
+            eligible.filter((m) => m.tier === tier),
+            price,
+          ),
+          ...sortBy(
+            eligible.filter((m) => m.tier !== tier),
+            price,
+          ),
+        ];
+        break;
+      }
     }
     if (ordered.length === 0) {
       throw new ApiError(
@@ -136,7 +181,8 @@ export function planRoute<M extends RoutableModel>(
         { code: 'no_capable_model', param: 'model' },
       );
     }
-    return ordered.slice(0, MAX_CANDIDATES);
+    const models = ordered.slice(0, MAX_CANDIDATES);
+    return auto ? { models, auto } : { models };
   }
 
   const requested = deps.models.find((m) => m.publicId === request.model);
@@ -159,10 +205,10 @@ export function planRoute<M extends RoutableModel>(
       { code: 'model_not_allowed', param: 'model' },
     );
   }
-  if (!request.fallback) return [requested];
+  if (!request.fallback) return { models: [requested] };
   const substitutes = sortBy(
     eligible.filter((m) => m.tier === requested.tier && m.provider.id !== requested.provider.id),
     price,
   );
-  return [requested, ...substitutes].slice(0, MAX_CANDIDATES);
+  return { models: [requested, ...substitutes].slice(0, MAX_CANDIDATES) };
 }

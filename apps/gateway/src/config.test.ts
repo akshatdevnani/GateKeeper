@@ -43,8 +43,45 @@ describe('loadConfig', () => {
       piiMasking: true,
       injectionThreshold: 0.8,
       injectionAction: 'block',
+      sessionSecret: undefined,
+      dashboardUrl: undefined,
+      oauth: undefined,
+      adminDevLogin: undefined,
+      demoApiKey: undefined,
+      turnstileSecret: undefined,
+      playgroundIpRpm: 10,
+      trustProxyHops: 0,
     });
     expect(Object.isFrozen(config)).toBe(true);
+  });
+
+  it('validates the dashboard, OAuth and playground groups', () => {
+    const base = { DATABASE_URL: DB, SESSION_SECRET: 's'.repeat(32) };
+    const oauth = {
+      GITHUB_CLIENT_ID: 'id',
+      GITHUB_CLIENT_SECRET: 'secret',
+      ADMIN_GITHUB_LOGINS: 'Ann, bob',
+      DASHBOARD_URL: 'https://dash.example.com',
+    };
+    expect(loadConfig({ ...base, ...oauth }).oauth).toEqual({
+      clientId: 'id',
+      clientSecret: 'secret',
+      adminLogins: ['ann', 'bob'],
+    });
+    expect(() => loadConfig({ ...base, GITHUB_CLIENT_ID: 'id' })).toThrow(ConfigError);
+    expect(() => loadConfig({ DATABASE_URL: DB, ...oauth })).toThrow(/SESSION_SECRET/);
+    expect(() => loadConfig({ DATABASE_URL: DB, SESSION_SECRET: 'short' })).toThrow(ConfigError);
+    expect(() => loadConfig({ ...base, TURNSTILE_SECRET: 't' })).toThrow(/DEMO_API_KEY/);
+    expect(() => loadConfig({ DATABASE_URL: DB, DEMO_API_KEY: 'gk_abc' })).toThrow(
+      /SESSION_SECRET/,
+    );
+  });
+
+  it('honours ADMIN_DEV_LOGIN only in development', () => {
+    const base = { DATABASE_URL: DB, SESSION_SECRET: 's'.repeat(32), ADMIN_DEV_LOGIN: 'me' };
+    expect(loadConfig({ ...base, NODE_ENV: 'development' }).adminDevLogin).toBe('me');
+    expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).toThrow(/development/);
+    expect(() => loadConfig({ ...base, NODE_ENV: 'test' })).toThrow(/development/);
   });
 
   it('parses the cache and guardrail settings and rejects bad values', () => {

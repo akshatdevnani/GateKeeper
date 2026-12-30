@@ -37,5 +37,34 @@ services:
       # Optional: Gemini models and gemini-embedding-001 are enabled only when this is set.
       - key: GEMINI_API_KEY
         sync: false
-      # ADMIN_TOKEN is deliberately unset: /admin/* answers 404 in production.
-      # Create tenants and keys locally with `pnpm admin ...` and DATABASE_URL pointing at Neon.
+      # ADMIN_TOKEN is deliberately unset: the token-based admin API stays off in production.
+      # The dashboard's admin pages use GitHub login instead (ADR-044): a signed session cookie
+      # reaches /api/admin/* and /api/stats/*. Create the demo tenant and its key locally with
+      # `pnpm admin ...` and DATABASE_URL pointing at Neon, then set DEMO_API_KEY here.
+      # Required together: GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, ADMIN_GITHUB_LOGINS,
+      # SESSION_SECRET (>= 32 chars) and DASHBOARD_URL. Rotating SESSION_SECRET logs everyone out.
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: ADMIN_GITHUB_LOGINS
+        sync: false
+      - key: SESSION_SECRET
+        sync: false
+      # The Vercel dashboard origin, e.g. https://gatekeeper.vercel.app (no trailing path).
+      - key: DASHBOARD_URL
+        sync: false
+      # Public playground: the demo tenant's debug_trace key (stays on the server) and Turnstile.
+      - key: DEMO_API_KEY
+        sync: false
+      - key: TURNSTILE_SECRET
+        sync: false
+      - key: PLAYGROUND_IP_RPM
+        value: '10'
+      # Render's proxy adds one X-Forwarded-For hop; the Vercel /api rewrite adds another, so the
+      # client IP is the 2nd entry from the right. Vercel overwrites any client-sent
+      # X-Forwarded-For, so 2 is right for Vercel -> Render. A client hitting Render directly can
+      # spoof XFF, but the gk_play cookie is bound to the IP hash and each cookie costs a Turnstile
+      # solve, so spoofing buys no extra capacity; the demo budget and key rpm are the hard caps.
+      - key: TRUST_PROXY_HOPS
+        value: '2'

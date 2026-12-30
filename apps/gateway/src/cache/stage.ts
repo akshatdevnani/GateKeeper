@@ -54,6 +54,8 @@ export interface CacheRequest {
 export interface CacheHit {
   kind: 'hit' | 'semantic';
   entry: CacheEntry;
+  /** Cosine similarity of a semantic hit (exact hits have none). */
+  similarity?: number;
 }
 
 export interface CacheContext {
@@ -139,7 +141,7 @@ export function createCacheStage(options: CacheStageOptions): CacheStage {
               options.lookupTimeoutMs,
             );
             if (found) {
-              hit = { kind: 'semantic', entry: found.entry };
+              hit = { kind: 'semantic', entry: found.entry, similarity: found.similarity };
               void semantic.recordHit(found.id).catch((err: unknown) => {
                 log.warn({ err: errorText(err) }, 'semantic cache hit count failed');
               });

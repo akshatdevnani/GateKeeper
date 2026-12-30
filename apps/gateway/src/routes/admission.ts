@@ -144,6 +144,10 @@ function refusal(decision: Extract<Decision, { allowed: false }>): ApiError {
   );
 }
 
+export function reservedMicrosOf(request: FastifyRequest): bigint | undefined {
+  return settlements.get(request)?.reservation?.reservedMicros;
+}
+
 export async function admit(ctx: AdmissionContext): Promise<RateHeaders> {
   const { request } = ctx;
   const auth = request.auth;

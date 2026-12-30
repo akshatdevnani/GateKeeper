@@ -29,7 +29,11 @@ import { ApiError } from '../errors.ts';
 import type { LatencyTracker } from '../latency.ts';
 import { resolveMaxTokens } from '../plans.ts';
 import type { PriceBook } from '../pricing/prices.ts';
-import { needsOf, planRoute } from '../routing.ts';
+import { needsOf, planRouteWithInfo } from '../routing.ts';
+import type { AutoDecision } from '../routing.ts';
+import { FAULT_HEADER, FAULT_PROVIDER_DOWN, createTrace, previewOf } from '../trace.ts';
+import type { TraceAttempt } from '../trace.ts';
+import { lastUserText } from '../routing/auto.ts';
 import type { ChatOutcome, CacheStatus } from '../usage.ts';
 import { charsToTokens, deltaChars, estimateInputTokens } from '../usage/estimate.ts';
 import type { InflightTracker } from '../usage/inflight.ts';
@@ -41,7 +45,7 @@ import { applyInputGuardrails } from '../guardrails/input.ts';
 import { createStreamRewriter, leakCounts, restoreCompletion } from '../guardrails/output.ts';
 import { validateResponseFormat } from '../guardrails/response-format.ts';
 import { createStreamAccumulator, entryFromCompletion } from '@gatekeeper/semcache';
-import { admit } from './admission.ts';
+import { admit, reservedMicrosOf } from './admission.ts';
 import {
   NO_TOKENS,
   attemptChat,
@@ -124,6 +128,28 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
       const scope = scopeOf(request);
       const { timer } = scope;
       const log = request.log;
+      // Debug-trace keys only; a shared no-op for everyone else (see trace.ts).
+      const trace = createTrace(request.auth?.debugTrace === true);
+      const flushTrace = (): void => {
+        const value = trace.header();
+        if (value !== undefined) void reply.header('x-gatekeeper-trace', value);
+      };
+      // Gateway time is everything that is not upstream wait; `upstream` is omitted when no
+      // provider call happened (cache hit, block). Stream values are measured up to the commit.
+      const timingHeader = (toCommit: boolean): string => {
+        const t = timer.snapshot();
+        const desc = toCommit ? ';desc="to-commit"' : '';
+        const parts = [
+          `gw;dur=${round2(Math.max(0, t.latencyMs - t.upstreamMs)).toFixed(2)}${desc}`,
+        ];
+        if (upstreamCalled) parts.push(`upstream;dur=${round2(t.upstreamMs).toFixed(2)}${desc}`);
+        return parts.join(', ');
+      };
+      trace.add('auth', trace.mark(), () => ({
+        tenant: (request.auth?.tenantId ?? '').slice(0, 8),
+        plan: request.auth?.plan ?? '',
+        key: request.auth?.keyPrefix ?? '',
+      }));
       let resolved: ResolvedModel | undefined;
       // The model whose provider was last actually called (null until a call starts).
       let attributed: ResolvedModel | undefined;
@@ -221,24 +247,36 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         let candidates: ResolvedModel[];
         let base: Record<string, unknown>;
         let maxTokens: number;
+        let routedAuto: AutoDecision | undefined;
+        const needs = needsOf(body);
+        const routeStart = trace.mark();
         try {
           const limits = resolveMaxTokens(auth.plan, body);
           maxTokens = limits.maxTokens;
           base = { ...body, ...limits.set };
           for (const field of limits.drop) delete base[field];
-          candidates = planRoute(
+          const routed = planRouteWithInfo(
             {
               model: body.model,
-              needs: needsOf(body),
+              needs,
               plan: auth.plan,
               fallback: request.headers['x-gatekeeper-fallback'] !== 'off',
+              messages: body.messages,
             },
             { models: catalogue.list(), price: priceOf, latency: (id) => opts.latency.get(id) },
           );
+          candidates = routed.models;
+          routedAuto = routed.auto;
         } catch (err) {
           throw err instanceof ApiError ? reject(err) : err;
         }
         resolved = candidates[0];
+        trace.add('route', routeStart, () => ({
+          requested: body.model,
+          needs,
+          ...(routedAuto ? { auto: routedAuto } : {}),
+          candidates: candidates.map((c) => c.publicId),
+        }));
 
         // The disconnect listener goes up BEFORE admission (which awaits Redis), so a client that
         // leaves meanwhile is seen and no upstream call is made for it.
@@ -250,6 +288,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         // Rate limit + budget reservation, after routing and before the first upstream call. A
         // refusal (429) holds no reservation; an admitted request is settled by `emit` (usage-scope).
         let rateHeaders: Record<string, string>;
+        const limitsStart = trace.mark();
         try {
           rateHeaders = await admit({
             request,
@@ -260,8 +299,24 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             maxTokens,
           });
         } catch (err) {
+          if (err instanceof ApiError && err.status === 429) {
+            trace.add('limits', limitsStart, () => ({
+              allowed: false,
+              code: err.code,
+              retry_after_s: Number(err.headers['retry-after'] ?? Number.NaN) || null,
+            }));
+          }
           throw err instanceof ApiError ? reject(err) : err;
         }
+        trace.add('limits', limitsStart, () => {
+          const remaining = Number(rateHeaders['x-ratelimit-remaining-requests']);
+          const reserved = reservedMicrosOf(request);
+          return {
+            allowed: true,
+            remaining: Number.isFinite(remaining) ? remaining : null,
+            reserved_micros: reserved === undefined ? null : Number(reserved),
+          };
+        });
         if (abort.signal.aborted) {
           throw failWith(new UpstreamError('aborted', 'Client disconnected during admission'));
         }
@@ -274,12 +329,23 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
 
         // Input guardrails: PII is masked for the provider, injection is scored on the raw prompt.
         // The cache keys and the budget reservation stay on the raw body (`base`).
+        const guardStart = trace.mark();
         const guard = applyInputGuardrails(body.messages, {
           piiMasking: config.piiMasking,
           injectionThreshold: config.injectionThreshold,
           injectionAction: config.injectionAction,
         });
         const { session } = guard;
+        trace.add('guardrails', guardStart, () => ({
+          pii: Object.fromEntries(Object.entries(session.counts).filter(([, n]) => n > 0)),
+          injection: { score: guard.injection.score, rules: guard.injection.rules },
+          blocked: guard.blocked,
+          // Without masking the messages are raw, and the header must never carry raw PII.
+          masked_preview:
+            config.piiMasking || !guard.piiDetected
+              ? previewOf(lastUserText(guard.messages))
+              : '[masking disabled]',
+        }));
         if (guard.injection.rules.length > 0) {
           log.warn(
             { score: guard.injection.score, rules: guard.injection.rules, blocked: guard.blocked },
@@ -301,6 +367,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         const json = wantsJson(responseFormat);
 
         // Cache stage: exact, then semantic. A cache problem is never a request problem.
+        const cacheStart = trace.mark();
         const cacheCtx = opts.cache
           ? await opts.cache.begin({
               tenantId: auth.tenantId,
@@ -320,6 +387,23 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             : undefined;
         const status: CacheStatus = hit ? hit.kind : cacheCtx.hit ? 'miss' : cacheCtx.status;
         cacheStatus = status;
+        trace.add('cache', cacheStart, () => ({
+          exact: status === 'bypass' ? 'bypass' : hit?.kind === 'hit' ? 'hit' : 'miss',
+          semantic:
+            status === 'bypass'
+              ? 'bypass'
+              : hit?.kind === 'semantic'
+                ? 'hit'
+                : guard.piiDetected
+                  ? 'skipped'
+                  : 'miss',
+          ...(hit?.similarity === undefined
+            ? {}
+            : {
+                similarity: Math.round(hit.similarity * 1e4) / 1e4,
+                threshold: config.semcacheThreshold,
+              }),
+        }));
         void reply.header('x-gatekeeper-cache', status);
         if (abort.signal.aborted) {
           throw failWith(new UpstreamError('aborted', 'Client disconnected during cache lookup'));
@@ -334,12 +418,21 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             cached: null,
           };
           const replay = newReplayContext();
+          const outStart = trace.mark();
           const shown = restoreEntry(entry, session, json);
+          trace.add('output', outStart, () => ({
+            restored: session.placeholders.length,
+            leaks: 0,
+            format: 'none',
+          }));
+          const traceValue = trace.header();
           const hitHeaders = {
             ...rateHeaders,
             'x-gatekeeper-provider': entry.provider,
             'x-gatekeeper-model': entry.public_model,
             'x-gatekeeper-cache': status,
+            'server-timing': timingHeader(stream === true),
+            ...(traceValue === undefined ? {} : { 'x-gatekeeper-trace': traceValue }),
           };
           if (stream !== true) {
             return reply
@@ -366,6 +459,8 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         }
 
         upstreamCalled = true;
+        const attemptLog: TraceAttempt[] = [];
+        const providerStart = trace.mark();
         const result = await timer.upstream(() =>
           runCandidates<ResolvedModel, ChatPayload>(
             candidates,
@@ -374,6 +469,12 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
               retry: config.retry,
               deadlineMs: config.upstreamDeadlineMs,
               latency: opts.latency,
+              simulateFirstDown:
+                auth.debugTrace && request.headers[FAULT_HEADER] === FAULT_PROVIDER_DOWN,
+              onAttempt: trace.enabled
+                ? (m, outcome, ms) =>
+                    attemptLog.push({ model: m.publicId, outcome, ms: Math.round(ms * 100) / 100 })
+                : undefined,
               onFailure: (model, error) => {
                 if (error.kind !== 'aborted') logUpstreamFailure(log, model.provider.id, error);
               },
@@ -396,6 +497,10 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
           ),
         );
         attempts = result.attempts;
+        trace.add('provider', providerStart, () => ({
+          attempts: attemptLog,
+          fallback: result.ok && result.index > 0,
+        }));
         // Usage names the model that was actually called last; null when no call ran at all.
         attributed = result.model;
         if (!result.ok) {
@@ -416,6 +521,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         const served = result.value;
 
         if (served.kind === 'json') {
+          const outStart = trace.mark();
           tokens = tokensFrom(served.json['usage']);
           const restored = restoreCompletion(served.json, session, json);
           const leaks = leakCounts(restored, session);
@@ -423,6 +529,11 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             log.warn({ leaks }, 'possible PII in the model output');
           }
           const format = validateResponseFormat(responseFormat, restored);
+          trace.add('output', outStart, () => ({
+            restored: session.placeholders.length,
+            leaks: Object.values(leaks).reduce((sum, n) => sum + n, 0),
+            format: responseFormat === undefined ? 'none' : format.ok ? 'ok' : 'violation',
+          }));
           if (!format.ok) {
             log.warn({ reason: format.reason }, 'response violates response_format');
             outcome = 'upstream_error';
@@ -446,8 +557,10 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
               cacheCtx.store(model.publicId, entry);
             }
           }
+          flushTrace();
           return reply
             .headers(rateHeaders)
+            .header('server-timing', timingHeader(false))
             .header('x-gatekeeper-provider', provider)
             .header('x-gatekeeper-model', model.publicId)
             .type('application/json; charset=utf-8')
@@ -476,6 +589,7 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
         const ensureWriter = (): SseWriter => {
           if (!writer) {
             reply.hijack();
+            const traceValue = trace.header();
             out.writeHead(200, {
               'content-type': 'text/event-stream; charset=utf-8',
               'cache-control': 'no-cache',
@@ -486,6 +600,8 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
               'x-gatekeeper-provider': provider,
               'x-gatekeeper-model': model.publicId,
               'x-gatekeeper-cache': status,
+              'server-timing': timingHeader(true),
+              ...(traceValue === undefined ? {} : { 'x-gatekeeper-trace': traceValue }),
             });
             writer = createSseWriter(out);
             streamCommitted = true;
@@ -639,6 +755,10 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
           open.release();
         }
       } catch (err) {
+        if (!reply.sent && !reply.raw.headersSent) {
+          flushTrace();
+          void reply.header('server-timing', timingHeader(false));
+        }
         if (err instanceof ApiError) {
           httpStatus = err.status;
           errorCode = err.code;

@@ -13,6 +13,7 @@
 import { CircuitBreaker, outcomeOf, UpstreamError, withRetries } from '@gatekeeper/providers';
 import type {
   BreakerOutcome,
+  BreakerSnapshot,
   BreakerState,
   RetryPolicy,
   UpstreamResponse,
@@ -61,6 +62,11 @@ export class BreakerRegistry {
     }
     return breaker;
   }
+
+  /** State of every breaker created so far (a provider never called has none yet = closed). */
+  snapshot(): { id: string; snapshot: BreakerSnapshot }[] {
+    return [...this.#breakers].map(([id, breaker]) => ({ id, snapshot: breaker.snapshot() }));
+  }
 }
 
 const FALLBACK_STATUSES = new Set([401, 403, 404, 408, 409, 425, 429]);
@@ -103,7 +109,20 @@ export interface UpstreamContext {
   /** Called for every failed attempt, e.g. to log metadata. */
   onFailure?: ((model: Candidate, error: UpstreamError) => void) | undefined;
   onSkip?: ((model: Candidate) => void) | undefined;
+  /** Called once per attempt outcome (and per skipped/simulated candidate), for the debug trace. */
+  onAttempt?: ((model: Candidate, outcome: string, ms: number) => void) | undefined;
+  /**
+   * Fault injection (`x-gatekeeper-fault: provider_down`, debug-trace keys only): the first
+   * candidate fails with a synthetic 503 without being called, is never reported to its circuit
+   * breaker (a visitor must not be able to open a real breaker) and is not retried.
+   */
+  simulateFirstDown?: boolean | undefined;
   now?: (() => number) | undefined;
+}
+
+/** A short, stable label for an attempt failure, e.g. `http_503`, `timeout`. */
+export function failureLabel(error: UpstreamError): string {
+  return error.kind === 'http' ? `http_${error.status ?? 0}` : error.kind;
 }
 
 export type CandidateOutcome<M extends Candidate, T> =
@@ -141,6 +160,11 @@ export async function runCandidates<M extends Candidate, T>(
     if (signal.aborted) return abortedOutcome();
     // Out of time: no call can start, so keep the last real error instead of inventing a timeout.
     if (now() >= deadlineAt) break;
+    if (index === 0 && ctx.simulateFirstDown === true) {
+      ctx.onAttempt?.(model, 'simulated_503', 0);
+      lastError = new UpstreamError('http', 'Simulated provider outage', { status: 503 });
+      continue;
+    }
     const breaker = ctx.breakers.for(model.provider.id);
 
     const slot: {
@@ -167,6 +191,7 @@ export async function runCandidates<M extends Candidate, T>(
           if (signal.aborted) {
             // The caller is gone: this says nothing about the provider's health.
             if (r.ok) r.release();
+            ctx.onAttempt?.(model, 'aborted', performance.now() - started);
             return {
               ok: false,
               error: new UpstreamError('aborted', 'Request aborted by the caller'),
@@ -177,11 +202,13 @@ export async function runCandidates<M extends Candidate, T>(
             slot.lastFailure = r.error;
             reported = outcomeOf(r);
             ctx.onFailure?.(model, r.error);
+            ctx.onAttempt?.(model, failureLabel(r.error), performance.now() - started);
             return r;
           }
           slot.held = { value: r.value, release: r.release };
           reported = 'success';
           ctx.latency.observe(model.publicId, r.latencyMs ?? performance.now() - started);
+          ctx.onAttempt?.(model, 'ok', performance.now() - started);
           return r.response;
         } finally {
           breaker.report(permit, reported);
@@ -206,6 +233,7 @@ export async function runCandidates<M extends Candidate, T>(
     if (slot.denied) {
       if (slot.calls === 0) {
         ctx.onSkip?.(model);
+        ctx.onAttempt?.(model, 'skipped_circuit_open', 0);
         continue;
       }
       // The breaker opened during our retries: keep this candidate's last real failure.

@@ -164,4 +164,47 @@ describe('runCandidates', () => {
     );
     expect(latency.get('b/m')).toBeUndefined();
   });
+
+  it('simulates the first candidate down without calling it, retrying it or touching its breaker', async () => {
+    const { ctx, breakers } = setup({ simulateFirstDown: true }, 1);
+    const calls: string[] = [];
+    const seen: string[] = [];
+    const out = await runCandidates(
+      [model('a'), model('b')],
+      { ...ctx, onAttempt: (m, outcome) => seen.push(`${m.provider.id}:${outcome}`) },
+      new AbortController().signal,
+      (m) => {
+        calls.push(m.provider.id);
+        return Promise.resolve(ok());
+      },
+    );
+    expect(calls).toEqual(['b']);
+    expect(out).toMatchObject({ ok: true, index: 1, attempts: 1 });
+    expect(seen).toEqual(['a:simulated_503', 'b:ok']);
+    // Threshold is 1: a single reported failure would have opened it, and no breaker was created.
+    expect(breakers.snapshot().map((b) => b.id)).toEqual(['b']);
+    expect(breakers.for('a').snapshot()).toMatchObject({ state: 'closed', recentFailures: 0 });
+  });
+
+  it('a simulated outage with nothing to fall back to reports a 503 and no model', async () => {
+    const { ctx } = setup({ simulateFirstDown: true });
+    const out = await runCandidates([model('a')], ctx, new AbortController().signal, () =>
+      Promise.resolve(ok()),
+    );
+    expect(out).toMatchObject({ ok: false, model: undefined, attempts: 0 });
+    expect(out.ok ? undefined : out.error).toMatchObject({ kind: 'http', status: 503 });
+  });
+
+  it('reports attempt outcomes with stable labels', async () => {
+    const { ctx } = setup({}, 1);
+    const seen: string[] = [];
+    await runCandidates(
+      [model('a'), model('b')],
+      { ...ctx, onAttempt: (m, outcome) => seen.push(`${m.provider.id}:${outcome}`) },
+      new AbortController().signal,
+      (m) => Promise.resolve(m.provider.id === 'a' ? fail(503) : ok()),
+    );
+    // a's breaker opened on the first failure, so its retries are denied (no extra attempt).
+    expect(seen).toEqual(['a:http_503', 'b:ok']);
+  });
 });

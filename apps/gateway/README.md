@@ -29,7 +29,15 @@ Validated with zod at startup. If any value is invalid the process prints every 
 | `DATABASE_POOL_MAX`          | `10`        | Pool size                                                |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `5000`   | Per-statement timeout (not applied to migrations)        |
 | `MIGRATE_ON_BOOT`            | `true`      | `true`/`false`/`1`/`0`. `false`: only check the schema and exit 1 if migrations are pending (run `pnpm db:migrate`) |
-| `ADMIN_TOKEN`                | –           | Min 32 chars. Enables `/admin/*`; unset = those routes return 404 |
+| `ADMIN_TOKEN`                | –           | Min 32 chars. Enables `/admin/*` and `/api/admin/*` with a bearer token; unset = token access is off |
+| `SESSION_SECRET`             | –           | Min 32 chars. Signs the dashboard session and playground cookies; rotating it logs everyone out |
+| `DASHBOARD_URL`              | –           | Dashboard origin: post-login redirect and the only `Origin` accepted for cookie-authenticated mutations |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `ADMIN_GITHUB_LOGINS` | – | GitHub OAuth login for the admin pages; all-or-none, and they need `SESSION_SECRET` and `DASHBOARD_URL`. Logins are comma-separated, case-insensitive. Callback URL: `<gateway>/api/auth/callback`. Unset = `/api/auth/*` returns 404 |
+| `ADMIN_DEV_LOGIN`            | –           | **Local development only** (rejected unless `NODE_ENV=development`): `GET /api/auth/login` signs this user in without GitHub. Needs `SESSION_SECRET` |
+| `DEMO_API_KEY`               | –           | `gk_` key of a `demo`-plan tenant with `debug_trace` (`pnpm db:seed` prints one). Enables `/api/playground/*` and `/api/public/stats/*`; never sent to a client. Needs `SESSION_SECRET` |
+| `TURNSTILE_SECRET`           | –           | Cloudflare Turnstile secret for `POST /api/playground/session`. Required in production (without it the playground is off); skipped with a warning elsewhere |
+| `PLAYGROUND_IP_RPM`          | `10`        | Playground requests per minute per client IP (Redis when healthy, else per-replica memory) |
+| `TRUST_PROXY_HOPS`           | `0`         | Reverse proxies whose `X-Forwarded-For` entry is trusted for the client IP (`0` = ignore the header). Vercel overwrites a client-sent `X-Forwarded-For`, so `2` is correct for Vercel → Render (Render alone: `1`). A client hitting Render directly can spoof it, but the `gk_play` cookie is bound to the IP hash and each cookie costs a Turnstile solve, so spoofing yields no extra capacity; the demo budget and key rpm are the hard caps |
 | `AUTH_CACHE_TTL_MS`          | `30000`     | Cache of valid API keys (also the revocation lag on other replicas) |
 | `AUTH_NEGATIVE_CACHE_TTL_MS` | `5000`      | Cache of unknown/revoked keys                            |
 | `AUTH_CACHE_MAX_ENTRIES`     | `10000`     | Positive cache size (negative cache is fixed at 1000)    |

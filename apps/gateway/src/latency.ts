@@ -28,4 +28,9 @@ export class LatencyTracker {
   get(modelId: string): number | undefined {
     return this.#ewma.get(modelId);
   }
+
+  /** Every known average, for the provider-health endpoint. */
+  snapshot(): { id: string; ewmaMs: number }[] {
+    return [...this.#ewma].map(([id, ewmaMs]) => ({ id, ewmaMs }));
+  }
 }

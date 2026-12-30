@@ -15,9 +15,9 @@ A malformed, unknown, revoked or disabled-tenant key all return the identical `4
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/chat/completions` | Chat; `stream: true` returns SSE ending with `data: [DONE]`. **Implemented:** models are prefixed by provider (`mock/mock-small`, `groq/openai/gpt-oss-20b`, `gemini/gemini-3.1-flash-lite`, `anthropic/claude-haiku-5-5`, `ollama/llama3.2`) or are an alias (`gk/cheap`, `gk/fast`, `gk/smart`, see [ADR-031](DESIGN_DECISIONS.md)); routing, retries and fallback apply (ADR-030); the body is forwarded to OpenAI-compatible providers unchanged except `model`, `max_tokens` and `stream_options.include_usage`; the usage-only chunk is dropped unless the client asked for it; the response `model` field is the provider's model name (the public id served is in `x-gatekeeper-model`). Anthropic models are translated (ADR-029) |
+| POST | `/v1/chat/completions` | Chat; `stream: true` returns SSE ending with `data: [DONE]`. **Implemented:** models are prefixed by provider (`mock/mock-small`, `groq/openai/gpt-oss-20b`, `gemini/gemini-3.1-flash-lite`, `anthropic/claude-haiku-5-5`, `ollama/llama3.2`) or are an alias (`gk/cheap`, `gk/fast`, `gk/smart`, `gk/auto`, see [ADR-031](DESIGN_DECISIONS.md) and [ADR-042](DESIGN_DECISIONS.md); `gk/auto` scores the prompt and picks the large tier for complex ones, the small tier otherwise, with the other tier as fallback); routing, retries and fallback apply (ADR-030); the body is forwarded to OpenAI-compatible providers unchanged except `model`, `max_tokens` and `stream_options.include_usage`; the usage-only chunk is dropped unless the client asked for it; the response `model` field is the provider's model name (the public id served is in `x-gatekeeper-model`). Anthropic models are translated (ADR-029) |
 | POST | `/v1/embeddings` | **Implemented (ADR-032):** OpenAI-shaped request (`model`, `input` string / string array / token array(s), `encoding_format`, `dimensions`) and response. Embedding models only (`mock/mock-embed`, `gemini/gemini-embedding-001`, `ollama/nomic-embed-text`); no routing, no cross-model fallback; Gemini defaults to 768 dimensions; metered, not cached |
-| GET | `/v1/models` | **Implemented:** the three aliases (`owned_by: gatekeeper`, listed only when a chat model exists) followed by the prefixed models of the configured providers, chat and embedding. The list is not filtered by plan; a tier the plan doesn't allow gets `403 model_not_allowed` at request time |
+| GET | `/v1/models` | **Implemented:** the four aliases (`owned_by: gatekeeper`, listed only when a chat model exists) followed by the prefixed models of the configured providers, chat and embedding. The list is not filtered by plan; a tier the plan doesn't allow gets `403 model_not_allowed` at request time |
 
 **Behaviour differences from OpenAI** (deliberate, documented):
 - If `max_tokens` is omitted, the gateway sets it to the plan's default cap (free 1024, demo 512, pro 2048, internal 4096). `max_completion_tokens` takes precedence over `max_tokens`. A value above the plan's maximum (4096 / 1024 / 16384 / 32768) is `400 invalid_request_body` with `param: max_tokens`.
@@ -31,7 +31,7 @@ A malformed, unknown, revoked or disabled-tenant key all return the identical `4
 | `x-request-id` | Used if it matches `[A-Za-z0-9._-]{1,128}`, otherwise a UUID is generated |
 | `x-gatekeeper-fallback: off` | **Implemented.** Pin the request to the requested model; no substitute models (retries still apply) |
 | `x-gatekeeper-cache: no-store` | **Implemented (Week 3).** Bypass read and write of both caches; the response carries `x-gatekeeper-cache: bypass` |
-| `x-gatekeeper-fault` | Fault injection for demos; honoured **only** for `debug_trace` keys (planned, Week 4) |
+| `x-gatekeeper-fault: provider_down` | **Implemented (Week 4, ADR-043).** Fault injection for demos; honoured **only** for `debug_trace` keys (ignored for every other key, never forwarded upstream). The first candidate fails with a synthetic 503 **without calling the provider** and without touching its circuit breaker; the request falls back to the next candidate. Trace outcome `simulated_503`, usage `fallback = true` |
 
 ### Response headers
 | Header | Value |
@@ -44,14 +44,33 @@ A malformed, unknown, revoked or disabled-tenant key all return the identical `4
 | `x-ratelimit-reset-requests` | Time until the bucket is full again, seconds with up to 3 decimals, e.g. `1.5s` |
 | `retry-after` | Integer seconds (≥ 1) on `429`; also `1` on `503 all_providers_unavailable` and forwarded on `503 upstream_rate_limited` |
 | `x-gatekeeper-cache` | **Implemented (Week 3).** On every chat response, including errors after admission: `hit` (exact cache), `semantic` (semantic cache), `miss` (cache consulted, nothing usable found), `bypass` (not consulted: ineligible request, `no-store`, tenant flag off, Redis degraded, 400 policy block). On a hit, `x-gatekeeper-provider` and `x-gatekeeper-model` name the entry's original provider and model. Not set on `429` or other pre-admission errors |
-| `server-timing` | Gateway vs upstream time (planned, Week 4) |
-| `x-gatekeeper-trace` | `debug_trace` keys only: JSON list of `{stage, decision, ms}` (planned, Week 4) |
+| `server-timing` | **Implemented (Week 4, ADR-043).** On every chat response, for any key: `gw;dur=<ms>` (total minus upstream) and `upstream;dur=<ms>` when a provider was called, e.g. `gw;dur=3.10, upstream;dur=212.40`. For streams the header goes out with the first byte, so the values are measured up to the commit and carry `desc="to-commit"`. Policy blocks and `429`s have no `upstream` entry |
+| `x-gatekeeper-trace` | **Implemented (Week 4, ADR-043).** `debug_trace` keys only (absent for every other key): a compact JSON array of pipeline stages, at most 4 KB, ASCII only (non-ASCII escaped as `\uXXXX`); see below |
+
+#### `x-gatekeeper-trace`
+Array of `{ "s": stage, "ms": number, "d": details }`, in pipeline order. Stages and details (the exact types are `apps/gateway/src/trace.ts`):
+| `s` | `d` |
+|---|---|
+| `auth` | `{ tenant (first 8 chars of the id), plan, key (prefix) }` |
+| `limits` | allowed: `{ allowed: true, remaining, reserved_micros }`; refused: `{ allowed: false, code, retry_after_s }` |
+| `guardrails` | `{ pii: {TYPE: count}, injection: {score, rules[]}, blocked, masked_preview }`; `masked_preview` is the **masked** last user message, first 300 characters, and exists only in this header (never logged or stored) |
+| `cache` | `{ exact: hit\|miss\|bypass, semantic: hit\|miss\|bypass\|skipped, similarity?, threshold? }` |
+| `route` | `{ requested, needs, auto?: {score, tier, reasons[]}, candidates[] }`; `auto` only for `gk/auto` |
+| `provider` | `{ attempts: [{ model, outcome, ms }], fallback }`; `ms` is the time to the first client-visible byte for streams, to the full body otherwise; outcomes: `ok`, `simulated_503`, `skipped_circuit_open`, `http_<status>`, `timeout`, `network`, `aborted` |
+| `output` | `{ restored, leaks, format: ok\|violation\|none }`; absent on streams (the header is sent at commit) |
+| `truncated` | `{ dropped }`: the tail was cut to fit 4 KB |
+
+Error responses after authentication carry the trace too (400 policy block with the injection score, 429 with the limiter's reason, 502). Example:
+```
+x-gatekeeper-trace: [{"s":"auth","ms":0.4,"d":{"tenant":"3f2a9c1e","plan":"demo","key":"gk_AbCdE"}},{"s":"cache","ms":42,"d":{"exact":"miss","semantic":"hit","similarity":0.943,"threshold":0.92}}, …]
+```
 
 ## Operational
 | Method | Path | Description |
 |---|---|---|
 | GET | `/healthz` | Liveness: the process is up. Always `200 {"status":"ok"}` (implemented) |
 | GET | `/readyz` | Readiness. `200 {"status":"ready","checks":{"postgres":"ok","redis":"ok"}}`, `503 {"status":"not_ready","checks":{…}}` or `503 {"status":"draining"}` (implemented; the `postgres` check runs `SELECT 1`; `redis` is `ok`, `degraded` or `disabled` and is informational: it never makes the probe fail, ADR-033) |
+| GET | `/api/health/providers` | **Implemented (Week 4).** Public, no secrets, `cache-control: no-store`. This replica's view only (breakers and the latency EWMA are per replica, ADR-013), so the body names the replica: `{"replica":"3fa9c1d2","providers":[{"id":"groq","state":"closed\|open\|half_open","recentFailures":0,"reopensInMs":12000}],"models":[{"id":"groq/openai/gpt-oss-20b","ttfbEwmaMs":212.4}]}`. Every catalogue provider is listed (`closed` until it has a breaker); `reopensInMs` only while `open`; `models` lists models with an observed time to first byte |
 
 Probe bodies are deliberately not OpenAI-shaped (ADR-022). During shutdown, API requests get `503 service_unavailable` with `connection: close`.
 
@@ -68,7 +87,7 @@ Every non-probe error is `{ "error": { "message", "type", "param", "code" } }` w
 | 5xx | `api_error` | `internal_error`, `service_unavailable`; message is generic + request id, never internal details |
 
 ## Admin API
-**Implemented (Step 5)** except `/admin/usage*` (later step). Enabled only when `ADMIN_TOKEN` (≥ 32 chars) is set; otherwise every `/admin/*` path returns the normal `404 not_found`. Auth: `Authorization: Bearer <ADMIN_TOKEN>` (constant-time compare; wrong or missing → `401 invalid_api_key` + `www-authenticate: Bearer`). The dashboard's GitHub OAuth session comes later. Ids must be UUIDs (else `400 invalid_request_body`); bodies are strict (unknown fields → 400). Responses carry `cache-control: no-store` and never include `key_hash`. Money is `monthly_budget_micros`, an integer (micro-dollars, `0..2^53-1`). `debug_trace` keys require a `demo` or `internal` tenant plan.
+**Implemented (Step 5)** except `/admin/usage*` (superseded by the stats API below). Reachable at `/admin/*` (scripts) and, identically, at `/api/admin/*` (the dashboard, through Vercel's `/api` rewrite). Enabled when `ADMIN_TOKEN` (≥ 32 chars) is set **or** dashboard login is configured (ADR-044); with neither, every `/admin/*` path returns the normal `404 not_found`. Auth: `Authorization: Bearer <ADMIN_TOKEN>` (constant-time compare; a wrong or malformed header → `401 invalid_api_key` + `www-authenticate: Bearer`) **or** a valid `gk_session` cookie. Mutations with a session cookie also need `content-type: application/json` (`415` otherwise) and, if an `Origin` header is sent, it must be the dashboard's origin (`403 origin_not_allowed`). In production `ADMIN_TOKEN` is unset, so only the session path exists. Ids must be UUIDs (else `400 invalid_request_body`); bodies are strict (unknown fields → 400). Responses carry `cache-control: no-store` and never include `key_hash`. Money is `monthly_budget_micros`, an integer (micro-dollars, `0..2^53-1`). `debug_trace` keys require a `demo` or `internal` tenant plan.
 
 ```
 POST /admin/tenants  {"name":"acme","plan":"pro","monthly_budget_micros":5000000}
@@ -90,23 +109,44 @@ Lists (`GET /admin/tenants`, `GET /admin/tenants/:id/keys`) return `{"object":"l
 | POST | `/admin/tenants/:id/keys` | Create key; the full key is returned **once** |
 | GET | `/admin/tenants/:id/keys` | List keys (prefix only) |
 | POST | `/admin/keys/:id/revoke` | Revoke key |
-| GET | `/admin/usage` | `?tenant&from&to&group_by=day\|model\|provider` |
-| GET | `/admin/usage/summary` | p50/p95, cache hit %, $ saved, error rate, fallbacks |
 
-## Auth (dashboard)
+Usage, spend and savings are served by the stats API below (the planned `/admin/usage*` routes were not built).
+
+## Auth (dashboard) — implemented (Week 4, ADR-044)
+Configured by `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `ADMIN_GITHUB_LOGINS`, `SESSION_SECRET` (≥ 32 chars) and `DASHBOARD_URL` (all-or-none), or, in local development only, `ADMIN_DEV_LOGIN`. Unconfigured → all of these answer `404 not_found`. Responses carry `cache-control: no-store`.
 | Method | Path | Description |
 |---|---|---|
-| GET | `/auth/github/login` | Start OAuth |
-| GET | `/auth/github/callback` | Finish OAuth; allowlist check against `ADMIN_GITHUB_LOGINS`; set session cookie |
-| POST | `/auth/logout` | Clear session |
+| GET | `/api/auth/login` | `302` to GitHub's authorize URL with a random `state` (also set as the signed `gk_oauth_state` cookie, 10 min). With `ADMIN_DEV_LOGIN` it signs that user in and redirects to `DASHBOARD_URL` (or `/`) instead |
+| GET | `/api/auth/callback?code&state` | Checks the state cookie (`400 invalid_oauth_state`), exchanges the code and reads the GitHub login (5 s timeouts; `400 oauth_code_rejected`, `502 oauth_upstream_error`), checks the allowlist (`403 login_not_allowed`), sets `gk_session` and redirects to `DASHBOARD_URL` |
+| GET | `/api/auth/me` | `200 {"login":"octocat"}` or `401 not_signed_in` |
+| POST | `/api/auth/logout` | `200 {"ok":true}`; clears the cookie. Origin check as for admin mutations |
 
-The dashboard reaches these through a Vercel rewrite (`/api/*` → gateway), so cookies are first-party.
+`gk_session`: signed (HMAC-SHA256), `HttpOnly; SameSite=Lax; Path=/; Max-Age=28800` (+ `Secure` in production). Stateless: rotating `SESSION_SECRET` logs everyone out. The dashboard reaches these through a Vercel rewrite (`/api/*` → gateway), so cookies are first-party.
 
-## Public
+## Stats and request log — implemented (Week 4, ADR-045)
+`GET /api/stats/*` and `GET /api/usage` need the admin token or a session (`401` otherwise; `404` when no admin access is configured). Common query: `from`, `to` (ISO 8601; default the last 7 days; at most 92 days, else `400`), optional `tenant` (uuid). Money fields (`spend_micros`, `saved_micros`, `cost_micros`) are integer micro-dollars serialised as **strings** (BIGINT-safe). All responses are `cache-control: no-store`. No prompt or completion text is ever returned.
+
+| Path | Extra query | Response |
+|---|---|---|
+| `/api/stats/overview` | | `{ requests, errors, spend_micros, saved_micros, cache: {hit, semantic, miss, bypass}, overhead_ms: {p50, p95}, latency_ms: {p50, p95}, fallbacks }`; percentiles are `null` with no data |
+| `/api/stats/timeseries` | `bucket=hour\|day` (default `day`) | `{ object: "list", data: [{ t, tenant_id, tenant_name, requests, spend_micros, saved_micros, hit, semantic, miss, bypass, errors, fallbacks }] }`, one row per bucket and tenant (UTC buckets) |
+| `/api/stats/models` | | `{ models: [{ model, provider, requests, p50_ms, p95_ms, ttft_p50_ms, spend_micros }], routes: [{ route, model, requests }] }`; latency excludes failed rows and cache hits; `routes` is the requested alias/model → served model matrix |
+| `/api/stats/providers` | | `{ providers: [{ provider, requests, errors, error_rate, fallbacks }] }` |
+| `/api/usage` | `limit` (1..200, default 50), `before`, `status` (HTTP code, `ok` or `error`), `cache`, `provider` | `{ object: "list", data: [{ ts, request_id, tenant_name, key_prefix, route, model, provider, status, cache, input_tokens, output_tokens, cost_micros, ttft_ms, latency_ms, overhead_ms, fallback, attempts, client_aborted, error_code }], next_before }` |
+
+- **Failure** (`errors`, `status=error`, `error_rate`) = HTTP status ≥ 400, or an `error_code` other than `client_closed_request` (so a stream that failed after the first byte, logged as 200, counts; a client abort does not).
+- **`saved_micros`** = the cost cache hits avoided: token counts of `hit`/`semantic` rows at the `model_prices` row in force at `ts`, each row rounded up to whole micros.
+- **Pagination:** `next_before` is `"<iso ts>|<id>"` (or `null` on the last page); pass it back verbatim as `before`.
+
+## Public (no login) — implemented (Week 4, ADR-045, ADR-046)
 | Method | Path | Description |
 |---|---|---|
-| GET | `/public/demo/usage` | Read-only aggregates for the demo tenant (cached 30 s) |
-| POST | `/playground/chat` | Verifies Turnstile, applies per-IP limit, attaches the demo key server-side |
+| GET | `/api/public/stats/overview`, `/timeseries`, `/models` | Same shapes as above, **forced to the demo tenant** (the tenant of `DEMO_API_KEY`; a `tenant` parameter is ignored), no auth, cached 30 s in memory (`cache-control: public, max-age=30`). `404` when the demo key is not configured or not a `demo`-plan `debug_trace` key |
+| POST | `/api/playground/session` | Body `{"turnstileToken":"…"}`. Verifies the token with Cloudflare Turnstile (`403 turnstile_failed`, `503 service_unavailable` if Cloudflare is unreachable) and sets the signed `gk_play` cookie (30 min, bound to the caller's IP): `200 {"ok":true,"expires_in":1800}`. Needs `content-type: application/json` and the dashboard `Origin`; limited to 10 per minute per IP (`429`). In production without `TURNSTILE_SECRET` the playground does not exist (404); outside production the check is skipped with a warning |
+| GET | `/api/playground/v1/models` | The normal `/v1/models` list, with the demo key attached server-side |
+| POST | `/api/playground/v1/chat/completions` | The normal chat route (stream and non-stream; same pipeline, limits, budget, trace and fault header as `/v1`) with the demo key attached server-side. Needs the `gk_play` cookie (`401 playground_session_required`); limited to `PLAYGROUND_IP_RPM` (default 10) per minute per IP (`429 rate_limit_exceeded` with `retry-after`). `503 service_unavailable` if the demo key is not a demo-plan `debug_trace` key |
+
+The browser never sees the demo key. The reply headers include `x-gatekeeper-trace` (the demo key has `debug_trace`) and `server-timing`.
 
 ## Errors
 Shape: `{ "error": { "message": string, "type": string, "code": string } }`

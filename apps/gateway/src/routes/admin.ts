@@ -1,9 +1,9 @@
 /**
- * /admin/*: tenant and key management for operators. Registered only when ADMIN_TOKEN is set;
- * otherwise these paths do not exist and answer the normal 404. Tenant keys do not work here.
+ * /admin/* and /api/admin/*: tenant and key management for operators (admin token or dashboard
+ * session). Registered only when one of them can exist; otherwise these paths answer the normal
+ * 404. Tenant keys do not work here.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { ApiError } from '../errors.ts';
@@ -21,12 +21,11 @@ import {
 
 export interface AdminRouteOptions {
   pool: pg.Pool;
-  adminToken: string;
+  /** Throws 401 (or a CSRF 403/415) unless the request is an authorised operator. */
+  guard: (request: FastifyRequest) => void;
   /** Drops a revoked key (by hash) from this replica's auth cache so revocation is immediate here. */
   evictKeyHash: (keyHash: Buffer) => void;
 }
-
-const sha256 = (value: string): Buffer => createHash('sha256').update(value).digest();
 
 const money = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positiveInt = z.number().int().min(1).max(2_147_483_647);
@@ -84,19 +83,23 @@ async function mapDomainErrors<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function adminRoutes(app: FastifyInstance, opts: AdminRouteOptions): void {
-  const expected = sha256(opts.adminToken);
+  // The same routes at /admin/* (scripts) and /api/admin/* (the dashboard, via Vercel's /api rewrite).
+  for (const prefix of ['', '/api']) {
+    void app.register(
+      (scope, _options, done) => {
+        registerAdmin(scope, opts);
+        done();
+      },
+      { prefix },
+    );
+  }
+}
 
-  void app.register((scope, _options, done) => {
+function registerAdmin(scope: FastifyInstance, opts: AdminRouteOptions): void {
+  {
     scope.addHook('onRequest', async (request, reply) => {
       void reply.header('cache-control', 'no-store');
-      const header = request.headers.authorization;
-      const token =
-        header === undefined ? undefined : /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(header)?.[1];
-      if (token === undefined || !timingSafeEqual(sha256(token), expected)) {
-        throw new ApiError(401, 'Invalid admin token.', {
-          headers: { 'www-authenticate': 'Bearer' },
-        });
-      }
+      opts.guard(request);
     });
 
     scope.post('/admin/tenants', async (request, reply) => {
@@ -179,7 +182,5 @@ export function adminRoutes(app: FastifyInstance, opts: AdminRouteOptions): void
       opts.evictKeyHash(keyHash);
       return info;
     });
-
-    done();
-  });
+  }
 }

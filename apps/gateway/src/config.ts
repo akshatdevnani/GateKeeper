@@ -109,7 +109,59 @@ const configSchema = z.object({
   PII_MASKING: z.enum(['on', 'off']).default('on'),
   INJECTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.8),
   INJECTION_ACTION: z.enum(['block', 'log']).default('block'),
+  // Dashboard login (ADR-044). The GitHub trio is all-or-none and needs SESSION_SECRET and DASHBOARD_URL.
+  SESSION_SECRET: z.string().min(32).optional(),
+  DASHBOARD_URL: httpUrl.optional(),
+  GITHUB_CLIENT_ID: z.string().min(1).optional(),
+  GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  ADMIN_GITHUB_LOGINS: z.string().min(1).optional(),
+  ADMIN_DEV_LOGIN: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, 'must look like a GitHub login')
+    .optional(),
+  // Public playground (ADR-046).
+  DEMO_API_KEY: z
+    .string()
+    .regex(/^gk_\S+$/, 'must be a gk_ API key')
+    .optional(),
+  TURNSTILE_SECRET: z.string().min(1).optional(),
+  PLAYGROUND_IP_RPM: z.coerce.number().int().min(1).max(100_000).default(10),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
 });
+
+type ConfigEnv = z.output<typeof configSchema>;
+
+/** Cross-field rules: all-or-none groups and settings that only make sense together. */
+function checkGroups(e: ConfigEnv): string[] {
+  const issues: string[] = [];
+  const oauth = [
+    ['GITHUB_CLIENT_ID', e.GITHUB_CLIENT_ID],
+    ['GITHUB_CLIENT_SECRET', e.GITHUB_CLIENT_SECRET],
+    ['ADMIN_GITHUB_LOGINS', e.ADMIN_GITHUB_LOGINS],
+  ] as const;
+  const set = oauth.filter(([, v]) => v !== undefined);
+  if (set.length > 0 && set.length < oauth.length) {
+    const missing = oauth.filter(([, v]) => v === undefined).map(([k]) => k);
+    issues.push(`GitHub login is all-or-none: also set ${missing.join(', ')}`);
+  }
+  if (set.length > 0) {
+    if (e.SESSION_SECRET === undefined) issues.push('SESSION_SECRET: required for GitHub login');
+    if (e.DASHBOARD_URL === undefined) issues.push('DASHBOARD_URL: required for GitHub login');
+  }
+  if (e.ADMIN_DEV_LOGIN !== undefined) {
+    if (e.NODE_ENV !== 'development') {
+      issues.push('ADMIN_DEV_LOGIN: only allowed when NODE_ENV=development');
+    }
+    if (e.SESSION_SECRET === undefined) issues.push('SESSION_SECRET: required for ADMIN_DEV_LOGIN');
+  }
+  if (e.DEMO_API_KEY !== undefined && e.SESSION_SECRET === undefined) {
+    issues.push('SESSION_SECRET: required for the playground (DEMO_API_KEY)');
+  }
+  if (e.TURNSTILE_SECRET !== undefined && e.DEMO_API_KEY === undefined) {
+    issues.push('TURNSTILE_SECRET: only meaningful with DEMO_API_KEY');
+  }
+  return issues;
+}
 
 export interface ProviderSettings {
   readonly id: string;
@@ -176,6 +228,28 @@ export interface Config extends DatabaseConfig {
   readonly piiMasking: boolean;
   readonly injectionThreshold: number;
   readonly injectionAction: 'block' | 'log';
+  /** HMAC key for the session and playground cookies; undefined = cookie features are off. */
+  readonly sessionSecret: string | undefined;
+  /** Where the dashboard lives: post-login redirect target and the only accepted browser Origin. */
+  readonly dashboardUrl: string | undefined;
+  /** GitHub OAuth login; undefined = /api/auth/login and /callback answer 404. */
+  readonly oauth:
+    | {
+        readonly clientId: string;
+        readonly clientSecret: string;
+        /** Lower-cased GitHub logins allowed to use the admin pages. */
+        readonly adminLogins: readonly string[];
+      }
+    | undefined;
+  /** Local development only (rejected elsewhere): /api/auth/login signs this user in, no GitHub. */
+  readonly adminDevLogin: string | undefined;
+  /** Key of the public demo tenant; it never leaves the server. Undefined = no playground. */
+  readonly demoApiKey: string | undefined;
+  /** Cloudflare Turnstile secret; unset outside production = the check is skipped with a warning. */
+  readonly turnstileSecret: string | undefined;
+  readonly playgroundIpRpm: number;
+  /** Reverse proxies in front of the gateway whose X-Forwarded-For hop to trust; 0 = none. */
+  readonly trustProxyHops: number;
 }
 
 export class ConfigError extends Error {
@@ -216,6 +290,8 @@ export function loadDatabaseConfig(env: NodeJS.ProcessEnv = process.env): Databa
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const e = parseEnv(configSchema, env);
+  const groupIssues = checkGroups(e);
+  if (groupIssues.length > 0) throw new ConfigError(groupIssues);
   const providers: ProviderSettings[] = [];
   if (e.MOCK_BASE_URL) {
     providers.push({
@@ -322,5 +398,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     piiMasking: e.PII_MASKING === 'on',
     injectionThreshold: e.INJECTION_THRESHOLD,
     injectionAction: e.INJECTION_ACTION,
+    sessionSecret: e.SESSION_SECRET,
+    dashboardUrl: e.DASHBOARD_URL,
+    oauth:
+      e.GITHUB_CLIENT_ID !== undefined &&
+      e.GITHUB_CLIENT_SECRET !== undefined &&
+      e.ADMIN_GITHUB_LOGINS !== undefined
+        ? Object.freeze({
+            clientId: e.GITHUB_CLIENT_ID,
+            clientSecret: e.GITHUB_CLIENT_SECRET,
+            adminLogins: Object.freeze(
+              e.ADMIN_GITHUB_LOGINS.split(',')
+                .map((l) => l.trim().toLowerCase())
+                .filter((l) => l.length > 0),
+            ),
+          })
+        : undefined,
+    adminDevLogin: e.ADMIN_DEV_LOGIN,
+    demoApiKey: e.DEMO_API_KEY,
+    turnstileSecret: e.TURNSTILE_SECRET,
+    playgroundIpRpm: e.PLAYGROUND_IP_RPM,
+    trustProxyHops: e.TRUST_PROXY_HOPS,
   });
 }

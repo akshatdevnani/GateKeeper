@@ -5,16 +5,16 @@
 [![CI](https://github.com/akshatdevnani/GateKeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/akshatdevnani/GateKeeper/actions/workflows/ci.yml)
 Live: https://gatekeeper-gateway-tdte.onrender.com (free tier: the first request after 15 minutes idle takes about a minute to wake it; API key required)
 
-> Status: **Week 3 built locally; Ship #2 pending Upstash, Ship #3 pending.** Week 1 (streaming proxy, hashed keys, usage and cost) is live on Render + Neon. Week 2 adds provider adapters, retries, circuit breakers, fallback, routing aliases, embeddings, and Redis rate limits and budgets. Week 3 adds the exact and semantic caches, PII masking, injection scoring and `response_format` validation; both run locally and in compose. The semantic cache needs `GEMINI_API_KEY` in production. The paraphrase evaluation (Gemini, 100 items, 200 queries) gave a 11% paraphrase hit rate and 0% wrong hits at the default threshold 0.92 (21% and one wrong hit at 0.90; 4% at 0.95). The dashboard and benchmarks come in Week 4.
+> Status: **Week 4 part 1 (dashboard, playground, `gk/auto`) and Week 3 built locally; Ship #2 pending Upstash, Ship #3 pending.** Week 1 (streaming proxy, hashed keys, usage and cost) is live on Render + Neon. Week 2 adds provider adapters, retries, circuit breakers, fallback, routing aliases, embeddings, and Redis rate limits and budgets. Week 3 adds the exact and semantic caches, PII masking, injection scoring and `response_format` validation; both run locally and in compose. The semantic cache needs `GEMINI_API_KEY` in production. The paraphrase evaluation (Gemini, 100 items, 200 queries) gave a 11% paraphrase hit rate and 0% wrong hits at the default threshold 0.92 (21% and one wrong hit at 0.90; 4% at 0.95). The dashboard and benchmarks come in Week 4.
 
 ## What it does
 - Authenticates virtual API keys (`gk_…`) and maps them to tenants.
 - Enforces per-key rate limits and per-tenant monthly $ budgets, correctly across replicas (Redis Lua, reserve then reconcile; falls back to local limits if Redis is down or unset).
-- Routes through `gk/cheap`, `gk/fast` and `gk/smart` aliases by cost, latency, capability and plan tier; retries with backoff and jitter, per-provider circuit breakers, and fails over to another provider before the first streamed byte.
+- Routes through `gk/cheap`, `gk/fast`, `gk/smart` and `gk/auto` (prompt-complexity routing) aliases by cost, latency, capability and plan tier; retries with backoff and jitter, per-provider circuit breakers, and fails over to another provider before the first streamed byte.
 - Providers: OpenAI-compatible (Groq, Gemini, Ollama, mock) and a native Anthropic adapter (fixture-tested only, no key). `POST /v1/embeddings` for embedding models.
 - Masks PII and secrets (reversible per-request placeholders, restored in the answer, streams included) before prompts reach a provider, and scores prompt-injection attempts (`400 policy_violation` above the threshold).
 - Caches answers per tenant: exact (Redis) and semantic (pgvector, 0.92 cosine); hits cost $0 and are replayed as SSE for streams. `x-gatekeeper-cache: hit|semantic|miss|bypass`. Validates `response_format` on non-stream answers (`502 response_format_violation`).
-- Records tokens, cost, TTFT, latency and gateway overhead for every call, shown on a dashboard *(dashboard: Week 4)*.
+- Records tokens, cost, TTFT, latency and gateway overhead for every call, shown on a React dashboard (spend, latency, cache, errors, fallbacks, request log, health) and a public playground that animates each pipeline stage from the `x-gatekeeper-trace` header *(built locally in Week 4; not deployed yet)*.
 
 ## Documentation
 | Doc | Purpose |
@@ -66,6 +66,20 @@ Notes:
 - Stop with `docker compose down` (data kept in the `pgdata` volume; `down -v` wipes it).
 - Smoke test of this flow (also run in CI): `bash scripts/compose-smoke.sh`.
 
+### Dashboard and playground (local, from source)
+Not part of `docker compose up` (see [LIMITATIONS](docs/LIMITATIONS.md)). Needs Node 26 and pnpm (`pnpm install`), plus the databases: `docker compose up -d --wait postgres redis`.
+
+```powershell
+pnpm db:seed          # prints a local key and DEMO_API_KEY=gk_... (once)
+$env:NODE_ENV='development'; $env:SESSION_SECRET='<32+ random characters>'
+$env:ADMIN_DEV_LOGIN='you'; $env:DASHBOARD_URL='http://localhost:5173'
+$env:DEMO_API_KEY='<the DEMO_API_KEY printed by the seed>'
+pnpm --filter @gatekeeper/mock-provider dev     # terminal 1, :4010
+pnpm --filter @gatekeeper/gateway dev           # terminal 2, :8080 (DATABASE_URL, REDIS_URL and the mock provider as in apps/gateway/README.md)
+pnpm --filter @gatekeeper/dashboard dev         # terminal 3, http://localhost:5173
+```
+
+Open `http://localhost:5173`: the playground works without login (Turnstile is skipped outside production), and `/api/auth/login` signs you in as `ADMIN_DEV_LOGIN` for the admin pages. The Vite dev server proxies `/api` to the gateway; if port 8080 is taken, run the gateway on another port and set `GATEWAY_URL` (default `http://127.0.0.1:8080`) for the dashboard process. `ADMIN_DEV_LOGIN` is refused unless `NODE_ENV=development`. Production login uses GitHub OAuth (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `ADMIN_GITHUB_LOGINS`); see `.env.example` and [apps/dashboard/README.md](apps/dashboard/README.md).
 ## Deploy your own (Render + Neon)
 Production runs one gateway on Render's free tier with Neon Postgres, both in US East ([ADR-028](docs/DESIGN_DECISIONS.md)). Providers: Groq only until `GEMINI_API_KEY` is set. Optional for Ship #2: set `GEMINI_API_KEY` for Gemini chat and embeddings, and `REDIS_URL` to an Upstash `rediss://` URL for the shared limiter (both are `sync: false` in `render.yaml`; leave `REDIS_URL` empty to run local limits on the single replica). Add a price row first for any new model (migration 0004 covers the defaults).
 

@@ -29,13 +29,13 @@ Later projects (Wayfinder at `E:\Proj\Wayfinder`, DiffSense, AskDB…) will only
 2. **Limits:** a Redis Lua token bucket per key, plus a monthly $ budget per tenant. Return `429` with `Retry-After` and `x-ratelimit-*` headers when exceeded.
 3. **Input guardrails:** mask PII and secrets with reversible placeholders, then score the prompt for injection. Return `400` (policy block) above the threshold.
 4. **Cache:** exact cache first (Redis), then semantic cache (pgvector). On a hit, return the cached answer at $0, replayed as SSE when `stream: true`.
-5. **Route:** a policy picks the provider and model by cost, latency, capability and tenant tier. Aliases like `gk/cheap`, `gk/fast` and `gk/smart` resolve through the policy.
+5. **Route:** a policy picks the provider and model by cost, latency, capability and tenant tier. Aliases like `gk/cheap`, `gk/fast`, `gk/smart` and `gk/auto` (heuristic prompt-complexity score picks the tier, ADR-042) resolve through the policy.
 6. **Call the provider** with a timeout. On timeout, connection error, `429` or `5xx`: retry with exponential backoff and full jitter, use a circuit breaker per provider, then try the fallback chain. If every provider fails, return `502`/`503`.
 7. **Output guardrails:** restore PII placeholders and re-check for leaked PII. Validate `response_format` JSON schemas on non-stream responses.
 8. **Log asynchronously** when the stream ends or the client aborts: tokens, cost, TTFT, latency, gateway overhead, cache status, provider and fallback flag. Also emit an OpenTelemetry GenAI span.
 
 Errors use the OpenAI shape: `{ "error": { "message", "type", "code" } }`.
-Response headers: `x-request-id`, `x-gatekeeper-cache: hit|semantic|miss|bypass`, `x-gatekeeper-provider`, `server-timing` (gateway time vs upstream time).
+Response headers: `x-request-id`, `x-gatekeeper-cache: hit|semantic|miss|bypass`, `x-gatekeeper-provider`, `server-timing` (gateway time vs upstream time; implemented in Week 4, streams measure up to the first byte, ADR-043).
 Keys with `debug_trace` enabled (demo and admin keys only, never normal tenants) also get `x-gatekeeper-trace`. It's a compact JSON list of pipeline stages, each with its decision and time in ms, and it drives the public playground.
 Endpoints: `POST /v1/chat/completions` (stream and non-stream), `POST /v1/embeddings` (later RAG projects need it), `GET /v1/models`, `GET /healthz`, and `/admin/*` (tenants, keys, usage) behind an admin token.
 
@@ -80,7 +80,7 @@ Endpoints: `POST /v1/chat/completions` (stream and non-stream), `POST /v1/embedd
 | Redis | ioredis | Local Redis via Docker; Upstash (`rediss://`) in prod |
 | Postgres | `pg` + plain SQL migrations | Local `pgvector/pgvector` image; Neon in prod |
 | Embeddings | Gemini `gemini-embedding-001` at 768 dims in **both** dev and prod (ADR-011) | Same vector space so hit-rate measurements transfer; tests use a fake embedder; 1000 ms embed timeout → skip (ADR-041; was 80 ms) |
-| Dashboard auth | GitHub OAuth on the gateway, allowlisted logins, httpOnly session cookie (ADR-016) | Vercel rewrites `/api/*` to the gateway so cookies are first-party |
+| Dashboard auth | Hand-rolled GitHub OAuth on the gateway, allowlisted logins, HMAC-signed httpOnly session cookie, CSRF via SameSite=Lax + JSON + Origin (ADR-016, ADR-044); `ADMIN_DEV_LOGIN` for local dev only | Vercel rewrites `/api/*` to the gateway so cookies are first-party |
 | Providers | OpenAI-compatible adapter + native Anthropic adapter | Ollama and `mock-provider` keep development at $0 |
 | Dashboard | React + Vite + Recharts | Vercel |
 | Observability | OpenTelemetry JS with GenAI semantic conventions | e.g. `gen_ai.request.model`, `gen_ai.usage.input_tokens` |
@@ -92,12 +92,12 @@ Endpoints: `POST /v1/chat/completions` (stream and non-stream), `POST /v1/embedd
 - **Anthropic adapter:** use the native Messages API (top-level `system`, content blocks, `tool_use`, typed SSE events) and translate it to and from the OpenAI format. Build this translation yourself; it's a core learning goal.
 - Set a hard spending cap in every paid provider's dashboard before using its key.
 - **Available keys (ADR-018):** Groq, Gemini (free) and local Ollama only. There's no Anthropic key, so the Anthropic adapter is built and tested against recorded or hand-written fixtures only.
-- **Hosting (ADR-017, region superseded by ADR-028):** Render (virginia, `render.yaml` Blueprint) + Neon direct connection (AWS us-east-1) + Upstash in us-east-1, plus Vercel. Admin API off in prod; Groq only. One prod replica; the 3-replica proof runs locally. Never point k6 at prod Upstash.
+- **Hosting (ADR-017, region superseded by ADR-028):** Render (virginia, `render.yaml` Blueprint) + Neon direct connection (AWS us-east-1) + Upstash in us-east-1, plus Vercel. Token admin API off in prod (`/api/admin/*` works for allowlisted dashboard sessions only, ADR-044); Groq only. One prod replica; the 3-replica proof runs locally. Never point k6 at prod Upstash.
 
 ## Repo layout (planned)
 ```
 apps/gateway/          Fastify server: routes, pipeline, admin API
-apps/dashboard/        React + Vite + Recharts (side project 6: spend-board) + the public /playground page
+apps/dashboard/        React + Vite + Recharts: admin pages, public demo view and the /playground page (built locally; README inside)
 apps/mock-provider/    Fake OpenAI-compatible server: configurable latency, errors, timeouts, slow streams
 packages/sse-proxy/    Side project 1: streaming proxy with abort + backpressure
 packages/ratelimit/    Side project 2: token bucket + sliding window in Redis Lua
@@ -152,6 +152,8 @@ pnpm --filter @gatekeeper/gateway dev       # gateway on 127.0.0.1:8080 (watch m
 pnpm --filter @gatekeeper/gateway start     # same, without watch (TypeScript runs natively on Node 26, no build step)
 pnpm --filter @gatekeeper/mock-provider dev     # mock provider on 127.0.0.1:4010 (watch mode); knobs in apps/mock-provider/README.md
 pnpm --filter @gatekeeper/mock-provider start   # same, without watch
+pnpm --filter @gatekeeper/dashboard dev     # dashboard + playground on http://localhost:5173; /api proxied to GATEWAY_URL (default http://127.0.0.1:8080)
+pnpm --filter @gatekeeper/dashboard build   # production bundle (also: test, preview); VITE_TURNSTILE_SITE_KEY at build time
 ```
 Not yet available: k6. Add it here when it exists.
 Host ports 15432/16379 avoid Windows Hyper-V excluded port ranges (`netsh interface ipv4 show excludedportrange protocol=tcp`).
@@ -186,12 +188,13 @@ TypeScript rules that follow from native type stripping (ADR-020): no `enum`, `n
 - [ ] Ship #3 + short post
 
 **Week 4: prove it and productise**
+_Built locally 2026-12-30, deploy pending (not ticked until live): dashboard, public demo view, playground, `gk/auto`, trace/fault headers, `server-timing`, demo protection. See ADR-042 to ADR-046._
 - [ ] Dashboard: spend per tenant per day, p50/p95 latency per model, cache hit rate, $ saved, error rate per provider, fallback count. Include a public read-only view of the demo tenant.
 - [ ] OpenTelemetry GenAI spans
 - [ ] k6: gateway overhead p50/p95 against fixed-latency mock-provider; sustained RPS across 3 replicas
 - [ ] Chaos run: kill a provider mid-test and report the availability gained from fallbacks
 - [ ] `/playground` (see Showcase): pipeline stages animated from `x-gatekeeper-trace`, plus one-click scenarios
-- [ ] Demo protection: demo key with a $1/day budget, cheap model only, a per-IP limit and a captcha (e.g. Cloudflare Turnstile)
+- [ ] Demo protection: demo key with a $5/month budget (decision 2026-12-30, supersedes $1/day), both tiers, `max_tokens` ≤ 1024, a per-IP limit and Cloudflare Turnstile (ADR-046)
 - [ ] README as described in Showcase, ADRs kept current in `docs/DESIGN_DECISIONS.md`, charts in `docs/media/`
 - [ ] 2–3 minute demo video and README GIF
 - [ ] Ship #4, a deep technical post, and the repo pinned first on my GitHub profile

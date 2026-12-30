@@ -18,7 +18,7 @@ export interface PlanLimits {
 
 export const PLANS: Readonly<Record<PlanName, PlanLimits>> = {
   free: { defaultMaxTokens: 1024, maxMaxTokens: 4096, tiers: ['small'] },
-  demo: { defaultMaxTokens: 512, maxMaxTokens: 1024, tiers: ['small'] },
+  demo: { defaultMaxTokens: 512, maxMaxTokens: 1024, tiers: ['small', 'large'] },
   pro: { defaultMaxTokens: 2048, maxMaxTokens: 16_384, tiers: ['small', 'large'] },
   internal: { defaultMaxTokens: 4096, maxMaxTokens: 32_768, tiers: ['small', 'large'] },
 };
