@@ -12,8 +12,10 @@
  */
 import { cacheKey, contextHash, eligibility, semanticInput } from '@gatekeeper/semcache';
 import type { CacheEntry, ExactCache, SemanticCache } from '@gatekeeper/semcache';
+import type { SemanticReason } from '../trace.ts';
 import type { CacheStatus } from '../usage.ts';
 import type { Embedder } from './embedder.ts';
+import type { Verdict, Verifier } from './verifier.ts';
 
 // The store path embeds again when the lookup embed timed out; it is off the response path.
 const BACKGROUND_EMBED_TIMEOUT_MS = 2000;
@@ -24,13 +26,16 @@ export interface CacheLogger {
 
 export interface CacheStageOptions {
   exact?: ExactCache | undefined;
-  semantic?: Pick<SemanticCache, 'lookup' | 'insert' | 'recordHit'> | undefined;
+  semantic?: Pick<SemanticCache, 'nearest' | 'insert' | 'recordHit'> | undefined;
   embedder?: Embedder | undefined;
   /** False while Redis is absent or degraded (ADR-009): the exact cache is then skipped. */
   redisHealthy: () => boolean;
   maxTemperature: number;
   threshold: number;
   embedTimeoutMs: number;
+  /** Second stage: without one, candidates above the threshold are never served (`no_verifier`). */
+  verifier?: Verifier | undefined;
+  verifierTimeoutMs: number;
   /** Client-side deadline for the pgvector lookup; on expiry the request goes upstream. */
   lookupTimeoutMs: number;
   log: CacheLogger;
@@ -58,8 +63,21 @@ export interface CacheHit {
   similarity?: number;
 }
 
+/** What the semantic cache did for a request, for the trace (ADR-047). */
+export interface SemanticOutcome {
+  result: 'hit' | 'miss' | 'skipped' | 'bypass';
+  /** Set whenever `result` is not `hit`. */
+  reason?: SemanticReason;
+  /** Nearest stored similarity: set on `hit`, `below_threshold` and the verifier reasons. */
+  similarity?: number;
+  /** The judge's decision, when a candidate was sent to it (ADR-048). */
+  verifier?: Verdict;
+  verifierMs?: number | undefined;
+}
+
 export interface CacheContext {
   status: CacheStatus;
+  semantic: SemanticOutcome;
   hit: CacheHit | undefined;
   /** True when a finished answer may be stored (decides whether a stream is accumulated). */
   storable: boolean;
@@ -75,6 +93,7 @@ export interface CacheStage {
 
 export const BYPASS_CONTEXT: CacheContext = {
   status: 'bypass',
+  semantic: { result: 'bypass', reason: 'unavailable' },
   hit: undefined,
   storable: false,
   store: () => undefined,
@@ -110,7 +129,23 @@ export function createCacheStage(options: CacheStageOptions): CacheStage {
       });
       const useExact = exactOn && elig.exact;
       const useSemantic = semanticAvailable && elig.semantic && !req.piiDetected;
-      if (!useExact && !useSemantic) return BYPASS_CONTEXT;
+      if (!useExact && !useSemantic) {
+        return {
+          ...BYPASS_CONTEXT,
+          semantic: {
+            result: 'bypass',
+            reason: req.noStore
+              ? 'no_store'
+              : !semanticAvailable
+                ? 'unavailable'
+                : !req.tenantSemantic
+                  ? 'tenant_disabled'
+                  : req.piiDetected
+                    ? 'pii'
+                    : 'not_eligible',
+          },
+        };
+      }
       const keyBody = { ...req.body, gk_pii_masking: req.masking };
 
       let hit: CacheHit | undefined;
@@ -122,15 +157,33 @@ export function createCacheStage(options: CacheStageOptions): CacheStage {
         if (entry) hit = { kind: 'hit', entry };
       }
 
+      let semanticOutcome: SemanticOutcome = useSemantic
+        ? { result: 'miss', reason: 'no_entry' }
+        : {
+            result: 'skipped',
+            reason: req.piiDetected
+              ? 'pii'
+              : !semanticAvailable
+                ? 'unavailable'
+                : !req.tenantSemantic
+                  ? 'tenant_disabled'
+                  : 'not_eligible',
+          };
+      if (hit && useSemantic) semanticOutcome = { result: 'skipped', reason: 'exact_hit' };
+
       const text = useSemantic ? semanticInput(req.body) : null;
       let embedding: number[] | null | undefined;
       const context = useSemantic ? contextHash(req.body) : '';
+      if (useSemantic && text === null && !hit) {
+        semanticOutcome = { result: 'skipped', reason: 'not_eligible' };
+      }
       if (!hit && useSemantic && text !== null) {
         embedding = await embedder.embed(text, options.embedTimeoutMs);
-        if (embedding) {
+        if (!embedding) semanticOutcome = { result: 'miss', reason: 'embed_failed' };
+        else {
           try {
             const found = await withDeadline(
-              semantic.lookup({
+              semantic.nearest({
                 tenantId: req.tenantId,
                 model: req.lookupModel,
                 contextHash: context,
@@ -140,13 +193,58 @@ export function createCacheStage(options: CacheStageOptions): CacheStage {
               }),
               options.lookupTimeoutMs,
             );
-            if (found) {
-              hit = { kind: 'semantic', entry: found.entry, similarity: found.similarity };
-              void semantic.recordHit(found.id).catch((err: unknown) => {
-                log.warn({ err: errorText(err) }, 'semantic cache hit count failed');
-              });
+            if (found?.entry) {
+              const candidate = found.entry;
+              let verdict: Verdict | undefined;
+              let verifierMs: number | undefined;
+              if (found.promptText === null) {
+                semanticOutcome = {
+                  result: 'miss',
+                  reason: 'unverifiable',
+                  similarity: found.similarity,
+                };
+              } else if (!options.verifier) {
+                semanticOutcome = {
+                  result: 'miss',
+                  reason: 'no_verifier',
+                  similarity: found.similarity,
+                };
+              } else {
+                const started = performance.now();
+                verdict = await options.verifier.verify(
+                  found.promptText,
+                  text,
+                  options.verifierTimeoutMs,
+                );
+                verifierMs = performance.now() - started;
+                if (verdict === 'same') {
+                  hit = { kind: 'semantic', entry: candidate, similarity: found.similarity };
+                  semanticOutcome = { result: 'hit', similarity: found.similarity };
+                  void semantic.recordHit(found.id).catch((err: unknown) => {
+                    log.warn({ err: errorText(err) }, 'semantic cache hit count failed');
+                  });
+                } else {
+                  semanticOutcome = {
+                    result: 'miss',
+                    reason: verdict === 'different' ? 'verifier_rejected' : 'verifier_failed',
+                    similarity: found.similarity,
+                  };
+                }
+              }
+              if (verdict !== undefined) {
+                semanticOutcome = { ...semanticOutcome, verifier: verdict, verifierMs };
+              }
+            } else if (found && !found.aboveThreshold) {
+              semanticOutcome = {
+                result: 'miss',
+                reason: 'below_threshold',
+                similarity: found.similarity,
+              };
+            } else if (found) {
+              semanticOutcome = { result: 'miss', reason: 'lookup_failed' };
             }
           } catch (err) {
+            semanticOutcome = { result: 'miss', reason: 'lookup_failed' };
             log.warn({ err: errorText(err) }, 'semantic cache lookup failed; treating as a miss');
           }
         }
@@ -154,6 +252,7 @@ export function createCacheStage(options: CacheStageOptions): CacheStage {
 
       return {
         status: hit ? hit.kind : 'miss',
+        semantic: semanticOutcome,
         hit,
         storable: true,
         store(servedModel, entry) {
@@ -177,6 +276,7 @@ export function createCacheStage(options: CacheStageOptions): CacheStage {
                 embeddingModel: embedder.model,
                 embedding,
                 entry,
+                promptText: text,
               });
             }
           })().catch((err: unknown) => {

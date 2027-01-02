@@ -42,12 +42,27 @@ export interface SemanticInsert extends SemanticKey {
   entry: CacheEntry;
   /** Overrides the cache's default TTL. */
   ttlSeconds?: number;
+  /** The exact text that was embedded; lets a verifier compare it with a new question. */
+  promptText?: string;
 }
 
 export interface SemanticHit {
   id: string;
   similarity: number;
   entry: CacheEntry;
+}
+
+/** The nearest row of a scope, whether or not it passes the threshold. */
+export interface SemanticNearest {
+  id: string;
+  /** Cosine similarity to the query. */
+  similarity: number;
+  /** The answer when similarity >= threshold and the stored response is valid; otherwise null. */
+  entry: CacheEntry | null;
+  /** True when the row passes the threshold (a null ntry then means a corrupt stored response). */
+  aboveThreshold: boolean;
+  /** The text that was embedded for this row; null for rows stored without it. */
+  promptText: string | null;
 }
 
 /** pgvector text literal, e.g. `[0.1,0.2]`. Rejects wrong dimensions and non-finite numbers. */
@@ -70,23 +85,26 @@ function hashBytes(hex: string): Buffer {
 
 /**
  * Candidates come from the HNSW index (filtered, iterative scan), are re-sorted exactly, and the
- * nearest one is returned. `MATERIALIZED` keeps the planner from merging the two levels.
+ * nearest one is returned, with its response only when it passes the threshold (so a miss never
+ * ships or parses a response body). `MATERIALIZED` keeps the planner from merging the two levels.
  */
 const LOOKUP_SQL = `
 WITH candidates AS MATERIALIZED (
-  SELECT id, response, embedding <=> $1::vector AS distance
+  SELECT id, response, prompt_text, embedding <=> $1::vector AS distance
   FROM semantic_cache
   WHERE tenant_id = $2 AND model = $3 AND context_hash = $4 AND embedding_model = $5
     AND expires_at > now()
-    AND embedding <=> $1::vector <= $6
   ORDER BY embedding <=> $1::vector
   LIMIT 10
 )
-SELECT id::text AS id, response, distance FROM candidates ORDER BY distance + 0 LIMIT 1`;
+SELECT id::text AS id, distance, (distance <= $6) AS passes, prompt_text,
+       CASE WHEN distance <= $6 THEN response END AS response
+FROM candidates ORDER BY distance + 0 LIMIT 1`;
 
 /**
- * Semantic (embedding-similarity) response cache in Postgres + pgvector. Rows hold the embedding
- * and the response only, never prompt text. Callers must scope every call by tenant.
+ * Semantic (embedding-similarity) response cache in Postgres + pgvector. Rows hold the embedding,
+ * the response and optionally the embedded prompt text (the caller guarantees it is PII-free; the
+ * gateway skips the semantic cache for PII prompts). Callers must scope every call by tenant.
  */
 export class SemanticCache {
   readonly #pool: PgPoolLike;
@@ -106,6 +124,16 @@ export class SemanticCache {
    * >= threshold, or null. Runs in a transaction so `SET LOCAL` settings cannot leak into the pool.
    */
   async lookup(input: SemanticLookup): Promise<SemanticHit | null> {
+    const nearest = await this.nearest(input);
+    if (!nearest?.entry) return null;
+    return { id: nearest.id, similarity: nearest.similarity, entry: nearest.entry };
+  }
+
+  /**
+   * Like `lookup`, but also reports the nearest row when it is below the threshold (similarity
+   * only, `entry: null`), so callers can say how close a miss was. Null when the scope is empty.
+   */
+  async nearest(input: SemanticLookup): Promise<SemanticNearest | null> {
     const vector = toVectorLiteral(input.embedding);
     const hash = hashBytes(input.contextHash);
     // Tiny epsilon: 1 - threshold is not exactly representable in floating point.
@@ -126,12 +154,15 @@ export class SemanticCache {
       await client.query('COMMIT');
       const row = res.rows[0];
       if (!row) return null;
-      const entry = CacheEntrySchema.safeParse(row['response']);
-      if (!entry.success) return null;
+      const similarity = 1 - Number(row['distance']);
+      const aboveThreshold = row['passes'] === true;
+      const entry = aboveThreshold ? CacheEntrySchema.safeParse(row['response']) : undefined;
       return {
         id: String(row['id']),
-        similarity: 1 - Number(row['distance']),
-        entry: entry.data,
+        similarity,
+        entry: entry?.success ? entry.data : null,
+        aboveThreshold,
+        promptText: typeof row['prompt_text'] === 'string' ? row['prompt_text'] : null,
       };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
@@ -147,8 +178,8 @@ export class SemanticCache {
     const ttl = input.ttlSeconds ?? this.#ttlSeconds;
     const res = await this.#pool.query(
       `INSERT INTO semantic_cache
-         (tenant_id, model, context_hash, embedding_model, embedding, response, expires_at)
-       VALUES ($1, $2, $3, $4, $5::vector, $6::jsonb, now() + make_interval(secs => $7))
+         (tenant_id, model, context_hash, embedding_model, embedding, response, expires_at, prompt_text)
+       VALUES ($1, $2, $3, $4, $5::vector, $6::jsonb, now() + make_interval(secs => $7), $8)
        RETURNING id::text AS id`,
       [
         input.tenantId,
@@ -158,6 +189,7 @@ export class SemanticCache {
         vector,
         JSON.stringify(input.entry),
         ttl,
+        input.promptText ?? null,
       ],
     );
     return String(res.rows[0]?.['id']);

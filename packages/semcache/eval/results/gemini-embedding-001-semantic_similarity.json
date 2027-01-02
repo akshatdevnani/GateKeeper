@@ -1,0 +1,1556 @@
+{
+  "generatedAt": "2026-12-30T23:07:41.420Z",
+  "embedder": "gemini",
+  "model": "gemini-embedding-001",
+  "taskType": "SEMANTIC_SIMILARITY",
+  "dimensions": 768,
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+  "items": 100,
+  "queries": 200,
+  "thresholds": [
+    {
+      "threshold": 0.9,
+      "hits": 159,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 59,
+      "wrongHits": 59,
+      "hitRate": 1,
+      "wrongHitRate": 0.3710691823899371,
+      "negativeFalseHitRate": 0.59
+    },
+    {
+      "threshold": 0.92,
+      "hits": 131,
+      "paraphraseHits": 98,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 33,
+      "wrongHits": 33,
+      "hitRate": 0.98,
+      "wrongHitRate": 0.25190839694656486,
+      "negativeFalseHitRate": 0.33
+    },
+    {
+      "threshold": 0.94,
+      "hits": 109,
+      "paraphraseHits": 91,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 18,
+      "wrongHits": 18,
+      "hitRate": 0.91,
+      "wrongHitRate": 0.1651376146788991,
+      "negativeFalseHitRate": 0.18
+    },
+    {
+      "threshold": 0.95,
+      "hits": 91,
+      "paraphraseHits": 81,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 10,
+      "wrongHits": 10,
+      "hitRate": 0.81,
+      "wrongHitRate": 0.10989010989010989,
+      "negativeFalseHitRate": 0.1
+    },
+    {
+      "threshold": 0.96,
+      "hits": 80,
+      "paraphraseHits": 71,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 9,
+      "wrongHits": 9,
+      "hitRate": 0.71,
+      "wrongHitRate": 0.1125,
+      "negativeFalseHitRate": 0.09
+    },
+    {
+      "threshold": 0.97,
+      "hits": 56,
+      "paraphraseHits": 49,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 7,
+      "wrongHits": 7,
+      "hitRate": 0.49,
+      "wrongHitRate": 0.125,
+      "negativeFalseHitRate": 0.07
+    },
+    {
+      "threshold": 0.98,
+      "hits": 28,
+      "paraphraseHits": 27,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 1,
+      "wrongHits": 1,
+      "hitRate": 0.27,
+      "wrongHitRate": 0.03571428571428571,
+      "negativeFalseHitRate": 0.01
+    }
+  ],
+  "extremes": {
+    "minParaphraseOwn": 0.914,
+    "maxNegative": 0.9975,
+    "maxParaphraseWrongBase": null
+  },
+  "sweep": [
+    {
+      "threshold": 0.8,
+      "hits": 200,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 100,
+      "wrongHits": 100,
+      "hitRate": 1,
+      "wrongHitRate": 0.5,
+      "negativeFalseHitRate": 1
+    },
+    {
+      "threshold": 0.81,
+      "hits": 199,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 99,
+      "wrongHits": 99,
+      "hitRate": 1,
+      "wrongHitRate": 0.49748743718592964,
+      "negativeFalseHitRate": 0.99
+    },
+    {
+      "threshold": 0.82,
+      "hits": 199,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 99,
+      "wrongHits": 99,
+      "hitRate": 1,
+      "wrongHitRate": 0.49748743718592964,
+      "negativeFalseHitRate": 0.99
+    },
+    {
+      "threshold": 0.83,
+      "hits": 198,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 98,
+      "wrongHits": 98,
+      "hitRate": 1,
+      "wrongHitRate": 0.494949494949495,
+      "negativeFalseHitRate": 0.98
+    },
+    {
+      "threshold": 0.84,
+      "hits": 198,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 98,
+      "wrongHits": 98,
+      "hitRate": 1,
+      "wrongHitRate": 0.494949494949495,
+      "negativeFalseHitRate": 0.98
+    },
+    {
+      "threshold": 0.85,
+      "hits": 195,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 95,
+      "wrongHits": 95,
+      "hitRate": 1,
+      "wrongHitRate": 0.48717948717948717,
+      "negativeFalseHitRate": 0.95
+    },
+    {
+      "threshold": 0.86,
+      "hits": 190,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 90,
+      "wrongHits": 90,
+      "hitRate": 1,
+      "wrongHitRate": 0.47368421052631576,
+      "negativeFalseHitRate": 0.9
+    },
+    {
+      "threshold": 0.87,
+      "hits": 178,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 78,
+      "wrongHits": 78,
+      "hitRate": 1,
+      "wrongHitRate": 0.43820224719101125,
+      "negativeFalseHitRate": 0.78
+    },
+    {
+      "threshold": 0.88,
+      "hits": 176,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 76,
+      "wrongHits": 76,
+      "hitRate": 1,
+      "wrongHitRate": 0.4318181818181818,
+      "negativeFalseHitRate": 0.76
+    },
+    {
+      "threshold": 0.89,
+      "hits": 170,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 70,
+      "wrongHits": 70,
+      "hitRate": 1,
+      "wrongHitRate": 0.4117647058823529,
+      "negativeFalseHitRate": 0.7
+    },
+    {
+      "threshold": 0.9,
+      "hits": 159,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 59,
+      "wrongHits": 59,
+      "hitRate": 1,
+      "wrongHitRate": 0.3710691823899371,
+      "negativeFalseHitRate": 0.59
+    },
+    {
+      "threshold": 0.91,
+      "hits": 138,
+      "paraphraseHits": 100,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 38,
+      "wrongHits": 38,
+      "hitRate": 1,
+      "wrongHitRate": 0.2753623188405797,
+      "negativeFalseHitRate": 0.38
+    },
+    {
+      "threshold": 0.92,
+      "hits": 131,
+      "paraphraseHits": 98,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 33,
+      "wrongHits": 33,
+      "hitRate": 0.98,
+      "wrongHitRate": 0.25190839694656486,
+      "negativeFalseHitRate": 0.33
+    },
+    {
+      "threshold": 0.93,
+      "hits": 119,
+      "paraphraseHits": 97,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 22,
+      "wrongHits": 22,
+      "hitRate": 0.97,
+      "wrongHitRate": 0.18487394957983194,
+      "negativeFalseHitRate": 0.22
+    },
+    {
+      "threshold": 0.94,
+      "hits": 109,
+      "paraphraseHits": 91,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 18,
+      "wrongHits": 18,
+      "hitRate": 0.91,
+      "wrongHitRate": 0.1651376146788991,
+      "negativeFalseHitRate": 0.18
+    },
+    {
+      "threshold": 0.95,
+      "hits": 91,
+      "paraphraseHits": 81,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 10,
+      "wrongHits": 10,
+      "hitRate": 0.81,
+      "wrongHitRate": 0.10989010989010989,
+      "negativeFalseHitRate": 0.1
+    },
+    {
+      "threshold": 0.96,
+      "hits": 80,
+      "paraphraseHits": 71,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 9,
+      "wrongHits": 9,
+      "hitRate": 0.71,
+      "wrongHitRate": 0.1125,
+      "negativeFalseHitRate": 0.09
+    },
+    {
+      "threshold": 0.97,
+      "hits": 56,
+      "paraphraseHits": 49,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 7,
+      "wrongHits": 7,
+      "hitRate": 0.49,
+      "wrongHitRate": 0.125,
+      "negativeFalseHitRate": 0.07
+    },
+    {
+      "threshold": 0.98,
+      "hits": 28,
+      "paraphraseHits": 27,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 1,
+      "wrongHits": 1,
+      "hitRate": 0.27,
+      "wrongHitRate": 0.03571428571428571,
+      "negativeFalseHitRate": 0.01
+    },
+    {
+      "threshold": 0.99,
+      "hits": 6,
+      "paraphraseHits": 5,
+      "paraphraseWrongBase": 0,
+      "negativeHits": 1,
+      "wrongHits": 1,
+      "hitRate": 0.05,
+      "wrongHitRate": 0.16666666666666666,
+      "negativeFalseHitRate": 0.01
+    }
+  ],
+  "wrongHits": [
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-05",
+      "query": "Can I substitute baking powder for baking soda?",
+      "matchedBase": "Can I substitute baking soda for baking powder?",
+      "intendedBase": "Can I substitute baking soda for baking powder?",
+      "similarity": 0.9975
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-10",
+      "query": "What is the difference between = and == in JavaScript?",
+      "matchedBase": "What is the difference between == and === in JavaScript?",
+      "intendedBase": "What is the difference between == and === in JavaScript?",
+      "similarity": 0.9763
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-07",
+      "query": "How do I check if a value exists in a Python dictionary?",
+      "matchedBase": "How do I check if a key exists in a Python dictionary?",
+      "intendedBase": "How do I check if a key exists in a Python dictionary?",
+      "similarity": 0.9754
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "fin-07",
+      "query": "How much is 10,000 dollars worth after 5 years at 5% annual simple interest?",
+      "matchedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "intendedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "similarity": 0.9753
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-01",
+      "query": "How long should I boil an egg for a soft-boiled result?",
+      "matchedBase": "How long should I boil an egg for a hard-boiled result?",
+      "intendedBase": "How long should I boil an egg for a hard-boiled result?",
+      "similarity": 0.9729
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "math-01",
+      "query": "What is the derivative of cos(x)?",
+      "matchedBase": "What is the derivative of sin(x)?",
+      "intendedBase": "What is the derivative of sin(x)?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-10",
+      "query": "How do I make a vegan lasagna?",
+      "matchedBase": "How do I make a vegetarian lasagna?",
+      "intendedBase": "How do I make a vegetarian lasagna?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-03",
+      "query": "How do I undo the last git commit and discard my changes?",
+      "matchedBase": "How do I undo the last git commit but keep my changes?",
+      "intendedBase": "How do I undo the last git commit but keep my changes?",
+      "similarity": 0.9665
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-04",
+      "query": "What internal temperature should chicken breast reach in Fahrenheit?",
+      "matchedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "intendedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "similarity": 0.9632
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "math-08",
+      "query": "What is the sum of the first 50 positive integers?",
+      "matchedBase": "What is the sum of the first 100 positive integers?",
+      "intendedBase": "What is the sum of the first 100 positive integers?",
+      "similarity": 0.9519
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "travel-03",
+      "query": "How do I get from Gatwick airport to central London?",
+      "matchedBase": "How do I get from Heathrow airport to central London?",
+      "intendedBase": "How do I get from Heathrow airport to central London?",
+      "similarity": 0.9496
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "travel-05",
+      "query": "How long is the flight from New York to Paris?",
+      "matchedBase": "How long is the flight from New York to London?",
+      "intendedBase": "How long is the flight from New York to London?",
+      "similarity": 0.9496
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "fin-02",
+      "query": "What is the difference between a Roth IRA and a 401(k)?",
+      "matchedBase": "What is the difference between a Roth IRA and a traditional IRA?",
+      "intendedBase": "What is the difference between a Roth IRA and a traditional IRA?",
+      "similarity": 0.9491
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-08",
+      "query": "How long can cooked rice be stored in the freezer?",
+      "matchedBase": "How long can cooked rice be stored in the fridge?",
+      "intendedBase": "How long can cooked rice be stored in the fridge?",
+      "similarity": 0.9475
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "lang-03",
+      "query": "What is the past participle of the verb 'to go'?",
+      "matchedBase": "What is the past tense of the verb 'to go'?",
+      "intendedBase": "What is the past tense of the verb 'to go'?",
+      "similarity": 0.9474
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-06",
+      "query": "How many teaspoons are in a tablespoon?",
+      "matchedBase": "How many tablespoons are in a cup?",
+      "intendedBase": "How many tablespoons are in a cup?",
+      "similarity": 0.9452
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-05",
+      "query": "How do I write a file line by line in Node.js?",
+      "matchedBase": "How do I read a file line by line in Node.js?",
+      "intendedBase": "How do I read a file line by line in Node.js?",
+      "similarity": 0.9449
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "travel-01",
+      "query": "Do I need a visa to visit Japan as an Indian citizen?",
+      "matchedBase": "Do I need a visa to visit Japan as a US citizen?",
+      "intendedBase": "Do I need a visa to visit Japan as a US citizen?",
+      "similarity": 0.9421
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "fin-10",
+      "query": "Should I pay off a mortgage before investing?",
+      "matchedBase": "Should I pay off debt before investing?",
+      "intendedBase": "Should I pay off debt before investing?",
+      "similarity": 0.9389
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "travel-09",
+      "query": "What is the time difference between New York and London?",
+      "matchedBase": "What is the time difference between New York and Tokyo?",
+      "intendedBase": "What is the time difference between New York and Tokyo?",
+      "similarity": 0.932
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "geo-04",
+      "query": "What is the highest mountain above sea level in North America?",
+      "matchedBase": "What is the highest mountain above sea level in the world?",
+      "intendedBase": "What is the highest mountain above sea level in the world?",
+      "similarity": 0.9314
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-06",
+      "query": "How long does the flu usually last?",
+      "matchedBase": "How long does the common cold usually last?",
+      "intendedBase": "How long does the common cold usually last?",
+      "similarity": 0.9301
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-10",
+      "query": "What are good sources of iron for vegetarians?",
+      "matchedBase": "What are good sources of protein for vegetarians?",
+      "intendedBase": "What are good sources of protein for vegetarians?",
+      "similarity": 0.9299
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-09",
+      "query": "What is the difference between baking and boiling?",
+      "matchedBase": "What is the difference between baking and roasting?",
+      "intendedBase": "What is the difference between baking and roasting?",
+      "similarity": 0.9298
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-07",
+      "query": "What is the difference between a virus and a fungus?",
+      "matchedBase": "What is the difference between a virus and a bacterium?",
+      "intendedBase": "What is the difference between a virus and a bacterium?",
+      "similarity": 0.9275
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "math-05",
+      "query": "What is the formula for the circumference of a circle?",
+      "matchedBase": "What is the formula for the area of a circle?",
+      "intendedBase": "What is the formula for the area of a circle?",
+      "similarity": 0.9263
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-02",
+      "query": "What is the best way to cook rice in a microwave?",
+      "matchedBase": "What is the best way to cook rice on the stove?",
+      "intendedBase": "What is the best way to cook rice on the stove?",
+      "similarity": 0.9247
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-09",
+      "query": "How can I lower my blood pressure naturally?",
+      "matchedBase": "How can I lower my cholesterol naturally?",
+      "intendedBase": "How can I lower my cholesterol naturally?",
+      "similarity": 0.9244
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "sci-04",
+      "query": "What gas do plants release during photosynthesis?",
+      "matchedBase": "What gas do plants absorb during photosynthesis?",
+      "intendedBase": "What gas do plants absorb during photosynthesis?",
+      "similarity": 0.9241
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "fin-03",
+      "query": "How do I calculate return on equity?",
+      "matchedBase": "How do I calculate return on investment?",
+      "intendedBase": "How do I calculate return on investment?",
+      "similarity": 0.9235
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "math-04",
+      "query": "What is 15% of 300?",
+      "matchedBase": "What is 15% of 200?",
+      "intendedBase": "What is 15% of 200?",
+      "similarity": 0.9229
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-02",
+      "query": "What is the difference between a list and a set in Python?",
+      "matchedBase": "What is the difference between a list and a tuple in Python?",
+      "intendedBase": "What is the difference between a list and a tuple in Python?",
+      "similarity": 0.9225
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "cook-03",
+      "query": "How do I make waffles from scratch?",
+      "matchedBase": "How do I make pancakes from scratch?",
+      "intendedBase": "How do I make pancakes from scratch?",
+      "similarity": 0.9211
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "math-06",
+      "query": "What is the value of e to five decimal places?",
+      "matchedBase": "What is the value of pi to five decimal places?",
+      "intendedBase": "What is the value of pi to five decimal places?",
+      "similarity": 0.918
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "lang-06",
+      "query": "How do you say thank you in Korean?",
+      "matchedBase": "How do you say thank you in Japanese?",
+      "intendedBase": "How do you say thank you in Japanese?",
+      "similarity": 0.9168
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-06",
+      "query": "What is a SQL outer join?",
+      "matchedBase": "What is a SQL inner join?",
+      "intendedBase": "What is a SQL inner join?",
+      "similarity": 0.9166
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "hist-01",
+      "query": "Who was the second president of the United States?",
+      "matchedBase": "Who was the first president of the United States?",
+      "intendedBase": "Who was the first president of the United States?",
+      "similarity": 0.9132
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-01",
+      "query": "How do I reverse a list in Python?",
+      "matchedBase": "How do I reverse a string in Python?",
+      "intendedBase": "How do I reverse a string in Python?",
+      "similarity": 0.9113
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-04",
+      "query": "What does the const keyword do in C++?",
+      "matchedBase": "What does the const keyword do in JavaScript?",
+      "intendedBase": "What does the const keyword do in JavaScript?",
+      "similarity": 0.9092
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "geo-02",
+      "query": "What is the longest river in Asia?",
+      "matchedBase": "What is the longest river in Africa?",
+      "intendedBase": "What is the longest river in Africa?",
+      "similarity": 0.9076
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "hist-09",
+      "query": "When did India become a republic?",
+      "matchedBase": "When did India gain independence?",
+      "intendedBase": "When did India gain independence?",
+      "similarity": 0.9072
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "math-03",
+      "query": "How many degrees are in the angles of a quadrilateral added together?",
+      "matchedBase": "How many degrees are in the angles of a triangle added together?",
+      "intendedBase": "How many degrees are in the angles of a triangle added together?",
+      "similarity": 0.9063
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "math-10",
+      "query": "What is the derivative of 1/x?",
+      "matchedBase": "What is the derivative of sin(x)?",
+      "intendedBase": "What is the integral of 1/x?",
+      "similarity": 0.9059
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "travel-06",
+      "query": "What are the top attractions in Paris?",
+      "matchedBase": "What are the top attractions in Rome?",
+      "intendedBase": "What are the top attractions in Rome?",
+      "similarity": 0.9051
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-04",
+      "query": "What is the normal resting heart rate for newborns?",
+      "matchedBase": "What is the normal resting heart rate for adults?",
+      "intendedBase": "What is the normal resting heart rate for adults?",
+      "similarity": 0.905
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "sci-09",
+      "query": "What is the most abundant gas in Mars's atmosphere?",
+      "matchedBase": "What is the most abundant gas in Earth's atmosphere?",
+      "intendedBase": "What is the most abundant gas in Earth's atmosphere?",
+      "similarity": 0.9049
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "lang-08",
+      "query": "How many letters are in the Greek alphabet?",
+      "matchedBase": "How many letters are in the English alphabet?",
+      "intendedBase": "How many letters are in the English alphabet?",
+      "similarity": 0.9039
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-02",
+      "query": "What are the symptoms of overhydration?",
+      "matchedBase": "What are the symptoms of dehydration?",
+      "intendedBase": "What are the symptoms of dehydration?",
+      "similarity": 0.9038
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "travel-10",
+      "query": "Which side of the road do people drive on in France?",
+      "matchedBase": "Which side of the road do people drive on in the UK?",
+      "intendedBase": "Which side of the road do people drive on in the UK?",
+      "similarity": 0.9038
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "lang-02",
+      "query": "What is the plural of moose?",
+      "matchedBase": "What is the plural of mouse?",
+      "intendedBase": "What is the plural of mouse?",
+      "similarity": 0.9035
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "sci-01",
+      "query": "What is the chemical symbol for silver?",
+      "matchedBase": "What is the chemical symbol for gold?",
+      "intendedBase": "What is the chemical symbol for gold?",
+      "similarity": 0.9028
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-08",
+      "query": "What is a healthy blood pressure range for adults?",
+      "matchedBase": "What is a healthy BMI range for adults?",
+      "intendedBase": "What is a healthy BMI range for adults?",
+      "similarity": 0.9025
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "hist-05",
+      "query": "When did the French Revolution end?",
+      "matchedBase": "When did the French Revolution begin?",
+      "intendedBase": "When did the French Revolution begin?",
+      "similarity": 0.9025
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "fin-06",
+      "query": "What is deflation?",
+      "matchedBase": "What is inflation?",
+      "intendedBase": "What is inflation?",
+      "similarity": 0.9024
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "health-03",
+      "query": "How much caffeine should I consume each day?",
+      "matchedBase": "How much water should I drink each day?",
+      "intendedBase": "How much water should I drink each day?",
+      "similarity": 0.9022
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "lang-01",
+      "query": "How do you say hello in French?",
+      "matchedBase": "How do you say hello in Spanish?",
+      "intendedBase": "How do you say hello in Spanish?",
+      "similarity": 0.9021
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "travel-07",
+      "query": "How much luggage can I check on an international flight?",
+      "matchedBase": "How much carry-on luggage can I bring on a domestic flight?",
+      "intendedBase": "How much carry-on luggage can I bring on a domestic flight?",
+      "similarity": 0.9018
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "fin-01",
+      "query": "What is simple interest?",
+      "matchedBase": "What is compound interest?",
+      "intendedBase": "What is compound interest?",
+      "similarity": 0.9012
+    },
+    {
+      "threshold": 0.9,
+      "kind": "negative",
+      "id": "prog-09",
+      "query": "How do I uninstall a package with pip?",
+      "matchedBase": "How do I install a package with pip?",
+      "intendedBase": "How do I install a package with pip?",
+      "similarity": 0.9009
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-05",
+      "query": "Can I substitute baking powder for baking soda?",
+      "matchedBase": "Can I substitute baking soda for baking powder?",
+      "intendedBase": "Can I substitute baking soda for baking powder?",
+      "similarity": 0.9975
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "prog-10",
+      "query": "What is the difference between = and == in JavaScript?",
+      "matchedBase": "What is the difference between == and === in JavaScript?",
+      "intendedBase": "What is the difference between == and === in JavaScript?",
+      "similarity": 0.9763
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "prog-07",
+      "query": "How do I check if a value exists in a Python dictionary?",
+      "matchedBase": "How do I check if a key exists in a Python dictionary?",
+      "intendedBase": "How do I check if a key exists in a Python dictionary?",
+      "similarity": 0.9754
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "fin-07",
+      "query": "How much is 10,000 dollars worth after 5 years at 5% annual simple interest?",
+      "matchedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "intendedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "similarity": 0.9753
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-01",
+      "query": "How long should I boil an egg for a soft-boiled result?",
+      "matchedBase": "How long should I boil an egg for a hard-boiled result?",
+      "intendedBase": "How long should I boil an egg for a hard-boiled result?",
+      "similarity": 0.9729
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "math-01",
+      "query": "What is the derivative of cos(x)?",
+      "matchedBase": "What is the derivative of sin(x)?",
+      "intendedBase": "What is the derivative of sin(x)?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-10",
+      "query": "How do I make a vegan lasagna?",
+      "matchedBase": "How do I make a vegetarian lasagna?",
+      "intendedBase": "How do I make a vegetarian lasagna?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "prog-03",
+      "query": "How do I undo the last git commit and discard my changes?",
+      "matchedBase": "How do I undo the last git commit but keep my changes?",
+      "intendedBase": "How do I undo the last git commit but keep my changes?",
+      "similarity": 0.9665
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-04",
+      "query": "What internal temperature should chicken breast reach in Fahrenheit?",
+      "matchedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "intendedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "similarity": 0.9632
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "math-08",
+      "query": "What is the sum of the first 50 positive integers?",
+      "matchedBase": "What is the sum of the first 100 positive integers?",
+      "intendedBase": "What is the sum of the first 100 positive integers?",
+      "similarity": 0.9519
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "travel-03",
+      "query": "How do I get from Gatwick airport to central London?",
+      "matchedBase": "How do I get from Heathrow airport to central London?",
+      "intendedBase": "How do I get from Heathrow airport to central London?",
+      "similarity": 0.9496
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "travel-05",
+      "query": "How long is the flight from New York to Paris?",
+      "matchedBase": "How long is the flight from New York to London?",
+      "intendedBase": "How long is the flight from New York to London?",
+      "similarity": 0.9496
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "fin-02",
+      "query": "What is the difference between a Roth IRA and a 401(k)?",
+      "matchedBase": "What is the difference between a Roth IRA and a traditional IRA?",
+      "intendedBase": "What is the difference between a Roth IRA and a traditional IRA?",
+      "similarity": 0.9491
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-08",
+      "query": "How long can cooked rice be stored in the freezer?",
+      "matchedBase": "How long can cooked rice be stored in the fridge?",
+      "intendedBase": "How long can cooked rice be stored in the fridge?",
+      "similarity": 0.9475
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "lang-03",
+      "query": "What is the past participle of the verb 'to go'?",
+      "matchedBase": "What is the past tense of the verb 'to go'?",
+      "intendedBase": "What is the past tense of the verb 'to go'?",
+      "similarity": 0.9474
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-06",
+      "query": "How many teaspoons are in a tablespoon?",
+      "matchedBase": "How many tablespoons are in a cup?",
+      "intendedBase": "How many tablespoons are in a cup?",
+      "similarity": 0.9452
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "prog-05",
+      "query": "How do I write a file line by line in Node.js?",
+      "matchedBase": "How do I read a file line by line in Node.js?",
+      "intendedBase": "How do I read a file line by line in Node.js?",
+      "similarity": 0.9449
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "travel-01",
+      "query": "Do I need a visa to visit Japan as an Indian citizen?",
+      "matchedBase": "Do I need a visa to visit Japan as a US citizen?",
+      "intendedBase": "Do I need a visa to visit Japan as a US citizen?",
+      "similarity": 0.9421
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "fin-10",
+      "query": "Should I pay off a mortgage before investing?",
+      "matchedBase": "Should I pay off debt before investing?",
+      "intendedBase": "Should I pay off debt before investing?",
+      "similarity": 0.9389
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "travel-09",
+      "query": "What is the time difference between New York and London?",
+      "matchedBase": "What is the time difference between New York and Tokyo?",
+      "intendedBase": "What is the time difference between New York and Tokyo?",
+      "similarity": 0.932
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "geo-04",
+      "query": "What is the highest mountain above sea level in North America?",
+      "matchedBase": "What is the highest mountain above sea level in the world?",
+      "intendedBase": "What is the highest mountain above sea level in the world?",
+      "similarity": 0.9314
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "health-06",
+      "query": "How long does the flu usually last?",
+      "matchedBase": "How long does the common cold usually last?",
+      "intendedBase": "How long does the common cold usually last?",
+      "similarity": 0.9301
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "health-10",
+      "query": "What are good sources of iron for vegetarians?",
+      "matchedBase": "What are good sources of protein for vegetarians?",
+      "intendedBase": "What are good sources of protein for vegetarians?",
+      "similarity": 0.9299
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-09",
+      "query": "What is the difference between baking and boiling?",
+      "matchedBase": "What is the difference between baking and roasting?",
+      "intendedBase": "What is the difference between baking and roasting?",
+      "similarity": 0.9298
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "health-07",
+      "query": "What is the difference between a virus and a fungus?",
+      "matchedBase": "What is the difference between a virus and a bacterium?",
+      "intendedBase": "What is the difference between a virus and a bacterium?",
+      "similarity": 0.9275
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "math-05",
+      "query": "What is the formula for the circumference of a circle?",
+      "matchedBase": "What is the formula for the area of a circle?",
+      "intendedBase": "What is the formula for the area of a circle?",
+      "similarity": 0.9263
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-02",
+      "query": "What is the best way to cook rice in a microwave?",
+      "matchedBase": "What is the best way to cook rice on the stove?",
+      "intendedBase": "What is the best way to cook rice on the stove?",
+      "similarity": 0.9247
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "health-09",
+      "query": "How can I lower my blood pressure naturally?",
+      "matchedBase": "How can I lower my cholesterol naturally?",
+      "intendedBase": "How can I lower my cholesterol naturally?",
+      "similarity": 0.9244
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "sci-04",
+      "query": "What gas do plants release during photosynthesis?",
+      "matchedBase": "What gas do plants absorb during photosynthesis?",
+      "intendedBase": "What gas do plants absorb during photosynthesis?",
+      "similarity": 0.9241
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "fin-03",
+      "query": "How do I calculate return on equity?",
+      "matchedBase": "How do I calculate return on investment?",
+      "intendedBase": "How do I calculate return on investment?",
+      "similarity": 0.9235
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "math-04",
+      "query": "What is 15% of 300?",
+      "matchedBase": "What is 15% of 200?",
+      "intendedBase": "What is 15% of 200?",
+      "similarity": 0.9229
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "prog-02",
+      "query": "What is the difference between a list and a set in Python?",
+      "matchedBase": "What is the difference between a list and a tuple in Python?",
+      "intendedBase": "What is the difference between a list and a tuple in Python?",
+      "similarity": 0.9225
+    },
+    {
+      "threshold": 0.92,
+      "kind": "negative",
+      "id": "cook-03",
+      "query": "How do I make waffles from scratch?",
+      "matchedBase": "How do I make pancakes from scratch?",
+      "intendedBase": "How do I make pancakes from scratch?",
+      "similarity": 0.9211
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "cook-05",
+      "query": "Can I substitute baking powder for baking soda?",
+      "matchedBase": "Can I substitute baking soda for baking powder?",
+      "intendedBase": "Can I substitute baking soda for baking powder?",
+      "similarity": 0.9975
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "prog-10",
+      "query": "What is the difference between = and == in JavaScript?",
+      "matchedBase": "What is the difference between == and === in JavaScript?",
+      "intendedBase": "What is the difference between == and === in JavaScript?",
+      "similarity": 0.9763
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "prog-07",
+      "query": "How do I check if a value exists in a Python dictionary?",
+      "matchedBase": "How do I check if a key exists in a Python dictionary?",
+      "intendedBase": "How do I check if a key exists in a Python dictionary?",
+      "similarity": 0.9754
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "fin-07",
+      "query": "How much is 10,000 dollars worth after 5 years at 5% annual simple interest?",
+      "matchedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "intendedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "similarity": 0.9753
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "cook-01",
+      "query": "How long should I boil an egg for a soft-boiled result?",
+      "matchedBase": "How long should I boil an egg for a hard-boiled result?",
+      "intendedBase": "How long should I boil an egg for a hard-boiled result?",
+      "similarity": 0.9729
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "math-01",
+      "query": "What is the derivative of cos(x)?",
+      "matchedBase": "What is the derivative of sin(x)?",
+      "intendedBase": "What is the derivative of sin(x)?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "cook-10",
+      "query": "How do I make a vegan lasagna?",
+      "matchedBase": "How do I make a vegetarian lasagna?",
+      "intendedBase": "How do I make a vegetarian lasagna?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "prog-03",
+      "query": "How do I undo the last git commit and discard my changes?",
+      "matchedBase": "How do I undo the last git commit but keep my changes?",
+      "intendedBase": "How do I undo the last git commit but keep my changes?",
+      "similarity": 0.9665
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "cook-04",
+      "query": "What internal temperature should chicken breast reach in Fahrenheit?",
+      "matchedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "intendedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "similarity": 0.9632
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "math-08",
+      "query": "What is the sum of the first 50 positive integers?",
+      "matchedBase": "What is the sum of the first 100 positive integers?",
+      "intendedBase": "What is the sum of the first 100 positive integers?",
+      "similarity": 0.9519
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "travel-03",
+      "query": "How do I get from Gatwick airport to central London?",
+      "matchedBase": "How do I get from Heathrow airport to central London?",
+      "intendedBase": "How do I get from Heathrow airport to central London?",
+      "similarity": 0.9496
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "travel-05",
+      "query": "How long is the flight from New York to Paris?",
+      "matchedBase": "How long is the flight from New York to London?",
+      "intendedBase": "How long is the flight from New York to London?",
+      "similarity": 0.9496
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "fin-02",
+      "query": "What is the difference between a Roth IRA and a 401(k)?",
+      "matchedBase": "What is the difference between a Roth IRA and a traditional IRA?",
+      "intendedBase": "What is the difference between a Roth IRA and a traditional IRA?",
+      "similarity": 0.9491
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "cook-08",
+      "query": "How long can cooked rice be stored in the freezer?",
+      "matchedBase": "How long can cooked rice be stored in the fridge?",
+      "intendedBase": "How long can cooked rice be stored in the fridge?",
+      "similarity": 0.9475
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "lang-03",
+      "query": "What is the past participle of the verb 'to go'?",
+      "matchedBase": "What is the past tense of the verb 'to go'?",
+      "intendedBase": "What is the past tense of the verb 'to go'?",
+      "similarity": 0.9474
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "cook-06",
+      "query": "How many teaspoons are in a tablespoon?",
+      "matchedBase": "How many tablespoons are in a cup?",
+      "intendedBase": "How many tablespoons are in a cup?",
+      "similarity": 0.9452
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "prog-05",
+      "query": "How do I write a file line by line in Node.js?",
+      "matchedBase": "How do I read a file line by line in Node.js?",
+      "intendedBase": "How do I read a file line by line in Node.js?",
+      "similarity": 0.9449
+    },
+    {
+      "threshold": 0.94,
+      "kind": "negative",
+      "id": "travel-01",
+      "query": "Do I need a visa to visit Japan as an Indian citizen?",
+      "matchedBase": "Do I need a visa to visit Japan as a US citizen?",
+      "intendedBase": "Do I need a visa to visit Japan as a US citizen?",
+      "similarity": 0.9421
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "cook-05",
+      "query": "Can I substitute baking powder for baking soda?",
+      "matchedBase": "Can I substitute baking soda for baking powder?",
+      "intendedBase": "Can I substitute baking soda for baking powder?",
+      "similarity": 0.9975
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "prog-10",
+      "query": "What is the difference between = and == in JavaScript?",
+      "matchedBase": "What is the difference between == and === in JavaScript?",
+      "intendedBase": "What is the difference between == and === in JavaScript?",
+      "similarity": 0.9763
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "prog-07",
+      "query": "How do I check if a value exists in a Python dictionary?",
+      "matchedBase": "How do I check if a key exists in a Python dictionary?",
+      "intendedBase": "How do I check if a key exists in a Python dictionary?",
+      "similarity": 0.9754
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "fin-07",
+      "query": "How much is 10,000 dollars worth after 5 years at 5% annual simple interest?",
+      "matchedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "intendedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "similarity": 0.9753
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "cook-01",
+      "query": "How long should I boil an egg for a soft-boiled result?",
+      "matchedBase": "How long should I boil an egg for a hard-boiled result?",
+      "intendedBase": "How long should I boil an egg for a hard-boiled result?",
+      "similarity": 0.9729
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "math-01",
+      "query": "What is the derivative of cos(x)?",
+      "matchedBase": "What is the derivative of sin(x)?",
+      "intendedBase": "What is the derivative of sin(x)?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "cook-10",
+      "query": "How do I make a vegan lasagna?",
+      "matchedBase": "How do I make a vegetarian lasagna?",
+      "intendedBase": "How do I make a vegetarian lasagna?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "prog-03",
+      "query": "How do I undo the last git commit and discard my changes?",
+      "matchedBase": "How do I undo the last git commit but keep my changes?",
+      "intendedBase": "How do I undo the last git commit but keep my changes?",
+      "similarity": 0.9665
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "cook-04",
+      "query": "What internal temperature should chicken breast reach in Fahrenheit?",
+      "matchedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "intendedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "similarity": 0.9632
+    },
+    {
+      "threshold": 0.95,
+      "kind": "negative",
+      "id": "math-08",
+      "query": "What is the sum of the first 50 positive integers?",
+      "matchedBase": "What is the sum of the first 100 positive integers?",
+      "intendedBase": "What is the sum of the first 100 positive integers?",
+      "similarity": 0.9519
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "cook-05",
+      "query": "Can I substitute baking powder for baking soda?",
+      "matchedBase": "Can I substitute baking soda for baking powder?",
+      "intendedBase": "Can I substitute baking soda for baking powder?",
+      "similarity": 0.9975
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "prog-10",
+      "query": "What is the difference between = and == in JavaScript?",
+      "matchedBase": "What is the difference between == and === in JavaScript?",
+      "intendedBase": "What is the difference between == and === in JavaScript?",
+      "similarity": 0.9763
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "prog-07",
+      "query": "How do I check if a value exists in a Python dictionary?",
+      "matchedBase": "How do I check if a key exists in a Python dictionary?",
+      "intendedBase": "How do I check if a key exists in a Python dictionary?",
+      "similarity": 0.9754
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "fin-07",
+      "query": "How much is 10,000 dollars worth after 5 years at 5% annual simple interest?",
+      "matchedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "intendedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "similarity": 0.9753
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "cook-01",
+      "query": "How long should I boil an egg for a soft-boiled result?",
+      "matchedBase": "How long should I boil an egg for a hard-boiled result?",
+      "intendedBase": "How long should I boil an egg for a hard-boiled result?",
+      "similarity": 0.9729
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "math-01",
+      "query": "What is the derivative of cos(x)?",
+      "matchedBase": "What is the derivative of sin(x)?",
+      "intendedBase": "What is the derivative of sin(x)?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "cook-10",
+      "query": "How do I make a vegan lasagna?",
+      "matchedBase": "How do I make a vegetarian lasagna?",
+      "intendedBase": "How do I make a vegetarian lasagna?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "prog-03",
+      "query": "How do I undo the last git commit and discard my changes?",
+      "matchedBase": "How do I undo the last git commit but keep my changes?",
+      "intendedBase": "How do I undo the last git commit but keep my changes?",
+      "similarity": 0.9665
+    },
+    {
+      "threshold": 0.96,
+      "kind": "negative",
+      "id": "cook-04",
+      "query": "What internal temperature should chicken breast reach in Fahrenheit?",
+      "matchedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "intendedBase": "What temperature should I bake chicken breast at in Fahrenheit?",
+      "similarity": 0.9632
+    },
+    {
+      "threshold": 0.97,
+      "kind": "negative",
+      "id": "cook-05",
+      "query": "Can I substitute baking powder for baking soda?",
+      "matchedBase": "Can I substitute baking soda for baking powder?",
+      "intendedBase": "Can I substitute baking soda for baking powder?",
+      "similarity": 0.9975
+    },
+    {
+      "threshold": 0.97,
+      "kind": "negative",
+      "id": "prog-10",
+      "query": "What is the difference between = and == in JavaScript?",
+      "matchedBase": "What is the difference between == and === in JavaScript?",
+      "intendedBase": "What is the difference between == and === in JavaScript?",
+      "similarity": 0.9763
+    },
+    {
+      "threshold": 0.97,
+      "kind": "negative",
+      "id": "prog-07",
+      "query": "How do I check if a value exists in a Python dictionary?",
+      "matchedBase": "How do I check if a key exists in a Python dictionary?",
+      "intendedBase": "How do I check if a key exists in a Python dictionary?",
+      "similarity": 0.9754
+    },
+    {
+      "threshold": 0.97,
+      "kind": "negative",
+      "id": "fin-07",
+      "query": "How much is 10,000 dollars worth after 5 years at 5% annual simple interest?",
+      "matchedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "intendedBase": "How much is 10,000 dollars worth after 5 years at 5% annual compound interest?",
+      "similarity": 0.9753
+    },
+    {
+      "threshold": 0.97,
+      "kind": "negative",
+      "id": "cook-01",
+      "query": "How long should I boil an egg for a soft-boiled result?",
+      "matchedBase": "How long should I boil an egg for a hard-boiled result?",
+      "intendedBase": "How long should I boil an egg for a hard-boiled result?",
+      "similarity": 0.9729
+    },
+    {
+      "threshold": 0.97,
+      "kind": "negative",
+      "id": "math-01",
+      "query": "What is the derivative of cos(x)?",
+      "matchedBase": "What is the derivative of sin(x)?",
+      "intendedBase": "What is the derivative of sin(x)?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.97,
+      "kind": "negative",
+      "id": "cook-10",
+      "query": "How do I make a vegan lasagna?",
+      "matchedBase": "How do I make a vegetarian lasagna?",
+      "intendedBase": "How do I make a vegetarian lasagna?",
+      "similarity": 0.9706
+    },
+    {
+      "threshold": 0.98,
+      "kind": "negative",
+      "id": "cook-05",
+      "query": "Can I substitute baking powder for baking soda?",
+      "matchedBase": "Can I substitute baking soda for baking powder?",
+      "intendedBase": "Can I substitute baking soda for baking powder?",
+      "similarity": 0.9975
+    }
+  ],
+  "latency": {
+    "calls": 10,
+    "p50Ms": 424.1,
+    "p95Ms": 771.2
+  }
+}

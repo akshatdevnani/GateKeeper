@@ -24,4 +24,5 @@ export type {
   SemanticInsert,
   SemanticKey,
   SemanticLookup,
+  SemanticNearest,
 } from './semantic.ts';

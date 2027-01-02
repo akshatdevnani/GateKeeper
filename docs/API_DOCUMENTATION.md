@@ -54,7 +54,7 @@ Array of `{ "s": stage, "ms": number, "d": details }`, in pipeline order. Stages
 | `auth` | `{ tenant (first 8 chars of the id), plan, key (prefix) }` |
 | `limits` | allowed: `{ allowed: true, remaining, reserved_micros }`; refused: `{ allowed: false, code, retry_after_s }` |
 | `guardrails` | `{ pii: {TYPE: count}, injection: {score, rules[]}, blocked, masked_preview }`; `masked_preview` is the **masked** last user message, first 300 characters, and exists only in this header (never logged or stored) |
-| `cache` | `{ exact: hit\|miss\|bypass, semantic: hit\|miss\|bypass\|skipped, similarity?, threshold? }` |
+| `cache` | `{ exact: hit\|miss\|bypass, semantic: hit\|miss\|bypass\|skipped, reason?, similarity?, threshold? }`. `reason` explains a non-hit: `below_threshold`, `no_entry`, `embed_failed` (incl. timeout), `lookup_failed`, `exact_hit` (semantic not consulted), `pii`, `unavailable`, `tenant_disabled`, `not_eligible`, `no_store`, `unusable_hit` (ADR-047), plus the judge reasons `verifier_rejected`, `verifier_failed`, `unverifiable` (row without `prompt_text`), `no_verifier` (ADR-048). `verifier` (`same|different|error`) and `verifier_ms` appear when the judge ran. `similarity` (4 dp) and `threshold` appear on a semantic hit, on `below_threshold` and on the verifier reasons, where `similarity` is the nearest stored row. Example: `{"exact":"miss","semantic":"miss","reason":"below_threshold","similarity":0.8634,"threshold":0.95}`; a judged hit: `{"exact":"miss","semantic":"hit","similarity":0.9927,"threshold":0.95,"verifier":"same","verifier_ms":189}` |
 | `route` | `{ requested, needs, auto?: {score, tier, reasons[]}, candidates[] }`; `auto` only for `gk/auto` |
 | `provider` | `{ attempts: [{ model, outcome, ms }], fallback }`; `ms` is the time to the first client-visible byte for streams, to the full body otherwise; outcomes: `ok`, `simulated_503`, `skipped_circuit_open`, `http_<status>`, `timeout`, `network`, `aborted` |
 | `output` | `{ restored, leaks, format: ok\|violation\|none }`; absent on streams (the header is sent at commit) |
@@ -62,7 +62,7 @@ Array of `{ "s": stage, "ms": number, "d": details }`, in pipeline order. Stages
 
 Error responses after authentication carry the trace too (400 policy block with the injection score, 429 with the limiter's reason, 502). Example:
 ```
-x-gatekeeper-trace: [{"s":"auth","ms":0.4,"d":{"tenant":"3f2a9c1e","plan":"demo","key":"gk_AbCdE"}},{"s":"cache","ms":42,"d":{"exact":"miss","semantic":"hit","similarity":0.943,"threshold":0.92}}, …]
+x-gatekeeper-trace: [{"s":"auth","ms":0.4,"d":{"tenant":"3f2a9c1e","plan":"demo","key":"gk_AbCdE"}},{"s":"cache","ms":42,"d":{"exact":"miss","semantic":"hit","similarity":0.9927,"threshold":0.98}}, …]
 ```
 
 ## Operational
@@ -221,7 +221,11 @@ The provider's tokens are still billed and the answer is not cached. No repair o
 | `CACHE_MAX_TEMPERATURE` | 0.2 | Highest cacheable temperature |
 | `CACHE_MAX_ENTRY_BYTES` | 65536 | Larger answers are not stored |
 | `SEMCACHE_EMBEDDING_MODEL` | `gemini/gemini-embedding-001` when configured; compose uses `mock/mock-embed` | Public id of the embedding model; none = semantic cache off |
-| `SEMCACHE_THRESHOLD` | 0.92 | Minimum cosine similarity for a semantic hit (ADR-041) |
+| `SEMCACHE_THRESHOLD` | 0.95 | Minimum cosine similarity for a semantic *candidate*; the judge then decides (ADR-048; was 0.98 in ADR-047, 0.92 in ADR-041) |
+| `SEMCACHE_VERIFIER_MODEL` | `groq/qwen/qwen3.8-27b` when Groq is configured | Public model id of the judge that confirms a candidate (ADR-048). Unresolved: every candidate is a miss (`no_verifier`). Local/tests: e.g. `mock/mock-small` |
+| `SEMCACHE_VERIFIER_TIMEOUT_MS` | 1500 | Judge budget (measured p50 149 ms, p95 362 ms); a timeout is a miss (`verifier_failed`) |
+| `SEMCACHE_VERIFIER_REASONING_EFFORT` | `none` for the default model, else unset | Sent as `reasoning_effort` to the judge (gpt-oss models need `low`) |
+| `GEMINI_NATIVE_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | Native Gemini `embedContent` base for the semantic cache's `gemini/*` embedder (task type `SEMANTIC_SIMILARITY`, ADR-047) |
 | `SEMCACHE_EMBED_TIMEOUT_MS` | 1000 | Embedding budget per lookup; slower = skip the lookup. Eligible misses can add up to this much latency |
 | `SEMCACHE_LOOKUP_TIMEOUT_MS` | 100 | pgvector lookup deadline |
 | `SEMCACHE_TTL_S` | 604800 | Semantic row lifetime (7 days) |

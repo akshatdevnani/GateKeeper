@@ -5,14 +5,18 @@
  */
 import { ExactCache, SemanticCache } from '@gatekeeper/semcache';
 import type { PgPoolLike } from '@gatekeeper/semcache';
-import type { Catalogue } from '../catalogue.ts';
+import type { Catalogue, ResolvedModel } from '../catalogue.ts';
 import type { Config } from '../config.ts';
 import type { Limits } from '../limits/limits.ts';
 import { createEmbedder } from './embedder.ts';
 import { createCacheStage } from './stage.ts';
 import type { CacheLogger, CacheStage } from './stage.ts';
+import { createVerifier } from './verifier.ts';
 
 const DEFAULT_EMBEDDING_MODEL = 'gemini/gemini-embedding-001';
+// Measured in packages/semcache/eval (ADR-048): 0 wrong hits after the judge, p50 149 ms.
+const DEFAULT_VERIFIER_MODEL = 'groq/qwen/qwen3.8-27b';
+const DEFAULT_VERIFIER_EFFORT = 'none';
 const PURGE_BATCH = 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -50,6 +54,33 @@ export function timeboxedPool(pool: PgPoolLike, ms: number): PgPoolLike {
   };
 }
 
+/**
+ * The verifier is an internal model: it rides on an enabled provider's adapter but is never added
+ * to the public catalogue, so clients cannot call it and routing/fallback never pick it (and its
+ * free-tier quota is not spent on chat traffic). A listed chat model is used as is.
+ */
+export function resolveInternalChatModel(
+  catalogue: Catalogue,
+  publicId: string,
+): ResolvedModel | undefined {
+  const listed = catalogue.resolve(publicId);
+  if (listed) return listed.kind === 'chat' ? listed : undefined;
+  const slash = publicId.indexOf('/');
+  const providerId = publicId.slice(0, slash);
+  const upstreamModel = publicId.slice(slash + 1);
+  if (slash <= 0 || upstreamModel === '') return undefined;
+  const sibling = catalogue.list().find((m) => m.provider.id === providerId);
+  if (!sibling) return undefined;
+  return {
+    ...sibling,
+    upstreamModel,
+    publicId,
+    kind: 'chat',
+    tier: 'small',
+    capabilities: { tools: false, json: false, vision: false },
+  };
+}
+
 export function setupCache(
   config: Config,
   catalogue: Catalogue,
@@ -70,14 +101,32 @@ export function setupCache(
       })
     : undefined;
   const model = catalogue.resolve(config.semcacheEmbeddingModel ?? DEFAULT_EMBEDDING_MODEL);
-  const embedder = model?.kind === 'embedding' ? createEmbedder(model) : undefined;
+  const embedder =
+    model?.kind === 'embedding'
+      ? createEmbedder(model, { geminiNativeBaseUrl: config.geminiNativeBaseUrl })
+      : undefined;
+  const verifierId = config.semcacheVerifierModel ?? DEFAULT_VERIFIER_MODEL;
+  const verifierModel = resolveInternalChatModel(catalogue, verifierId);
+  const verifier = verifierModel
+    ? createVerifier(verifierModel, {
+        reasoningEffort:
+          config.semcacheVerifierReasoningEffort ??
+          (verifierId === DEFAULT_VERIFIER_MODEL ? DEFAULT_VERIFIER_EFFORT : undefined),
+      })
+    : undefined;
+  if (semantic && embedder && !verifier) {
+    log.warn(
+      { verifierModel: verifierId },
+      'semantic cache verifier provider is not configured: every semantic candidate will be a miss (no_verifier)',
+    );
+  }
 
   const stage = createCacheStage({
     exact,
     semantic:
       semantic && lookups
         ? {
-            lookup: (input) => lookups.lookup(input),
+            nearest: (input) => lookups.nearest(input),
             insert: (input) => semantic.insert(input),
             recordHit: (id) => semantic.recordHit(id),
           }
@@ -87,6 +136,8 @@ export function setupCache(
     maxTemperature: config.cacheMaxTemperature,
     threshold: config.semcacheThreshold,
     embedTimeoutMs: config.semcacheEmbedTimeoutMs,
+    verifier,
+    verifierTimeoutMs: config.semcacheVerifierTimeoutMs,
     lookupTimeoutMs: config.semcacheLookupTimeoutMs,
     log,
   });

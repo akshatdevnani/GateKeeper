@@ -56,12 +56,14 @@ Each Architecture Decision Record captures one decision: its context, the altern
 | 038 | `response_format` validation with an interpreting JSON Schema validator | Accepted |
 | 039 | Cache failure policy: every cache error is a miss | Accepted |
 | 040 | A cache hit costs $0 but still consumes a rate-limit token | Accepted |
-| 041 | Semantic cache threshold 0.92 and embed timeout 1000 ms, from measurement | Accepted |
+| 041 | Semantic cache threshold 0.92 and embed timeout 1000 ms, from measurement (threshold amended by ADR-047: now 0.98) | Accepted |
 | 042 | `gk/auto`: heuristic complexity router, no LLM classifier | Accepted |
 | 043 | Debug trace header and fault injection, `debug_trace` keys only | Accepted |
 | 044 | Dashboard auth: hand-rolled GitHub OAuth + HMAC session cookie; admin API on in prod via session only | Accepted |
 | 045 | Stats API: SQL aggregates over `usage`, one failure predicate, per-row `saved_micros` | Accepted |
 | 046 | Playground protection: server-side demo key, Turnstile, session cookie with a per-session window (amended 2026-12-31 from IP-bound), demo plan $5/month | Accepted |
+| 047 | Native Gemini embeddings with `SEMANTIC_SIMILARITY`, threshold 0.98, reason in the cache trace (amends ADR-041; threshold amended by ADR-048: now 0.95 plus a judge) | Accepted |
+| 048 | Two-stage semantic cache: embeddings for recall, an LLM judge for precision; stores `prompt_text` | Accepted |
 
 ---
 
@@ -698,7 +700,7 @@ Paraphrased questions should hit the cache, but similarity is not equivalence: a
 - **Table `semantic_cache`** (migration `0005`): `tenant_id`, `model`, `context_hash` (bytea, SHA-256), `embedding_model`, `embedding vector(768)`, `response jsonb`, `hits`, `created_at`, `expires_at`; HNSW `vector_cosine_ops` index, btree on `(tenant_id, model, context_hash, embedding_model)` and on `expires_at`. **This deviates from the original plan:** `context_hash` replaces `sys_hash` (it also covers sampling params, `response_format` and `max_tokens`, because those change the answer), and **there is no `masked_prompt` column**: no prompt text is ever stored (privacy; debuggability lost on purpose).
 - **Lookup filter:** `tenant_id`, `model`, `context_hash`, `embedding_model`, `expires_at > now()`, and distance within `1 - threshold`. `context_hash` is the hash of the body without the user message.
 - **HNSW filter pitfall:** HNSW returns the `ef_search` nearest rows of the whole table and filters afterwards, so another tenant's nearer rows can hide this tenant's match. Each lookup runs in a transaction with `SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 100` (pgvector ≥ 0.8). `relaxed_order` can return slightly out-of-order rows, so the candidates (`LIMIT 10`) sit in a `MATERIALIZED` CTE and are **re-sorted exactly** before taking the nearest. An integration test with 300 nearer rows of another tenant fails if iterative scan is off.
-- **Threshold 0.95** cosine (`SEMCACHE_THRESHOLD`); amended by ADR-041: the default is now **0.92**, from the paraphrase eval (0.95 gave a 4% hit rate; 0.90 gave a real wrong hit).
+- **Threshold 0.95** cosine (`SEMCACHE_THRESHOLD`); amended by ADR-041: the default became **0.92**, then **0.98** with native embeddings (ADR-047), from the paraphrase eval (0.95 gave a 4% hit rate; 0.90 gave a real wrong hit).
 - **Deadlines:** embed timeout 1000 ms (`SEMCACHE_EMBED_TIMEOUT_MS`; was 80 ms in ADR-011, amended by ADR-041) and a 100 ms lookup deadline (`SEMCACHE_LOOKUP_TIMEOUT_MS`). The lookup transaction also sets `statement_timeout`, and a connection that exceeded the deadline is destroyed instead of returned to the pool, so a stalled Postgres cannot block requests or poison the pool.
 - **Eligible requests:** all exact-cache rules (ADR-034) plus: tenant `cache_semantic` on, no PII detected (ADR-036), and a **single-turn plain-text** shape: `[system|developer]? + one user message` with one text part. **A message with any field besides `role` and `content` (for example `name`) makes the request ineligible**, because the context hash would otherwise ignore it. Only the user message text is embedded.
 - **Store:** after a successful miss, in the background; if the lookup embed timed out, the store embeds again (2 s timeout) off the response path. `recordHit` is fire-and-forget.
@@ -816,7 +818,7 @@ A tenant at its rate limit cannot read from the cache either. A tenant out of bu
 Product wants "free" cache reads that bypass limits.
 
 ## ADR-041: Semantic cache threshold 0.92 and embed timeout 1000 ms, from measurement
-- Status: Accepted · Date: 2026-12-29 · Supersedes the 0.95 threshold and the 80 ms embed timeout in ADR-011 and ADR-035
+- Status: Accepted · Date: 2026-12-29 · Supersedes the 0.95 threshold and the 80 ms embed timeout in ADR-011 and ADR-035 · **The 0.92 threshold is amended by [ADR-047](#adr-047-native-gemini-embeddings-with-semantic_similarity-threshold-098-and-a-reason-in-the-cache-trace)** (now 0.98, native embeddings); the 1000 ms timeout stands. The numbers below are the old OpenAI-compatible-endpoint measurements.
 ### Context
 The paraphrase eval ran with `gemini-embedding-001` at 768 dims on 100 items (100 bases, 100 paraphrases, 100 "near but different" negatives = 200 queries); full sweep in `packages/semcache/eval/results/gemini-embedding-001.json`.
 
@@ -961,3 +963,69 @@ A public playground lets strangers spend a real provider budget through the gate
 The public demo's worst case is bounded by the demo tenant's $5 monthly budget and rpm, independent of IP games; once the budget is spent the playground answers `429 budget_exceeded` until the next UTC month (acceptable, and itself demonstrable). A visitor behind a changing IP (mobile) must re-pass Turnstile. With Redis down, the IP limit is per replica.
 ### Revisit when
 Abuse appears despite the caps, the proxy chain changes (re-verify `TRUST_PROXY_HOPS`), or a daily budget mechanism is built for other reasons.
+
+## ADR-047: Native Gemini embeddings with `SEMANTIC_SIMILARITY`, threshold 0.98, and a reason in the cache trace
+- Status: Accepted · Date: 2026-12-31 · Amends the threshold and timeout decisions of ADR-041 (the timeout stays 1000 ms) · **The 0.98 threshold is amended by ADR-048: 0.95 plus a judge (0 wrong hits)**
+### Context
+After ADR-041 the semantic cache missed obvious paraphrases. Through the OpenAI-compatible endpoint (no task type) "capital of india?" vs "what is capital of India?" scored 0.777, below the 0.92 threshold, while "capital of Pakistan?" scored 0.629. The native Gemini API accepts `taskType: SEMANTIC_SIMILARITY`; the compatible endpoint cannot pass it. The trace also showed `semantic: miss` with no explanation, even when no embedding was computed.
+### Decision
+- **Native embed for `gemini` embedders:** `POST {GEMINI_NATIVE_BASE_URL}/models/{model}:embedContent` with `x-goog-api-key` (header, never the URL) and body `{content, taskType: 'SEMANTIC_SIMILARITY', outputDimensionality: 768}`. The response must hold 768 finite numbers, otherwise, like any error or timeout, the result is `null` (a miss, ADR-039). Mock and Ollama embedders and the public `POST /v1/embeddings` route are unchanged. `GEMINI_NATIVE_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta`) exists so tests use a local fake server.
+- **New embedding-model id** `gemini/gemini-embedding-001#semantic_similarity`. Lookups filter on `embedding_model`, so vectors in the old space are never compared; they expire by TTL. `embedding_model` is `text`, so no migration.
+- **Threshold 0.98** (`SEMCACHE_THRESHOLD`), from the new eval (200 queries, native API, `packages/semcache/eval/results/gemini-embedding-001-semantic_similarity.json`):
+
+| Threshold | Hit rate | Wrong-hit rate | Negative false-hit rate | | Old: hit rate / wrong hits / negative |
+|---|---|---|---|---|---|
+| 0.90 | 100% | 37.1% | 59% | | 21% / 1 / 1% |
+| 0.92 | 98% | 25.2% | 33% | | 11% / 0 / 0% |
+| 0.94 | 91% | 16.5% | 18% | | n/a |
+| 0.95 | 81% | 11.0% | 10% | | 4% / 0 / 0% |
+| 0.96 | 71% | 11.3% | 9% | | n/a |
+| 0.97 | 49% | 12.5% | 7% | | n/a |
+| 0.98 | 27% | 3.6% | 1% | | 1% / 0 / 0% |
+| 0.99 | 5% | 1 wrong hit | n/a | | n/a |
+
+  The task type raises the similarity of **everything**, including the "near but different" negatives. The highest negative is **0.9975** ("Can I substitute baking powder for baking soda?" vs "…baking soda for baking powder?", a pure argument swap), then 0.9763 (`=` vs `==`), 0.9754, 0.9753 (simple vs compound interest) and 0.9729. The rule "lowest threshold with zero wrong hits plus a 0.01 margin" is therefore **unachievable** with embeddings alone (it would need a threshold above 1). 0.98 is the lowest threshold with at most one wrong hit and at most 1% negative false hits; its one wrong hit is the argument swap, and the margin over the next negative (0.9763) is only 0.0037. 0.99 gives 5% hits, worse than before. The lowest own-base paraphrase scored 0.914, so many valid paraphrases still miss at 0.98. Net: hit rate 27% (was 11%) at 0.98, at the price of 1 wrong hit in the set (was 0). Operators can raise `SEMCACHE_THRESHOLD`.
+- **Timeout stays 1000 ms:** eval latency (a 1-item batch call from India) p50 424 ms, p95 771 ms; through the gateway's `embedContent`, a local check measured about 410–430 ms per call.
+- **Trace reasons:** the cache stage now returns a semantic outcome. `semantic` stays `hit|miss|skipped|bypass`, and non-hits add `reason` (`below_threshold`, `no_entry`, `embed_failed`, `lookup_failed`, `exact_hit`, `pii`, `unavailable`, `tenant_disabled`, `not_eligible`, `no_store`, `unusable_hit`). `similarity` (4 dp) and `threshold` appear on a hit and on `below_threshold`. To get the nearest similarity on a miss, `SemanticCache.nearest()` drops the distance cap from the CTE (tenant, model, system-prompt and embedding-model filters, the HNSW iterative scan and the exact re-sort stay) and applies the threshold afterwards; the response jsonb is read only for rows that pass. The playground strip shows `miss · nearest 0.78 < 0.98`.
+### Alternatives
+- **Lower the threshold on the old embeddings:** "capital of Pakistan?" scored 0.71 against paraphrases of 0.78 to 0.90, so no threshold separates them. Rejected.
+- **Keep as is (0.92, no task type):** 11% hit rate and obvious paraphrases miss. Rejected.
+- **Threshold 0.99:** 5% hit rate. Rejected.
+- **A lexical or argument-order guard, or a reranker:** the way to remove the swap-type wrong hits; not built (see LIMITATIONS).
+### Consequences
+Paraphrase hits rise from 11% to 27% at the cost of one known wrong-hit class (argument swaps, 0.9975). A hit still costs about 430 ms of embed time, far below an LLM call but not free. The playground paraphrase scenario now uses "Which city is the capital of France?" (0.9938 against the first prompt) because the old wording scored 0.9741, under 0.98. The near-miss scenario (simple vs compound interest, 0.9059 as asked) still misses. Gemini keys are now also used for a native call, so `GEMINI_API_KEY` must allow `embedContent`.
+### Revisit when
+A lexical guard or reranker exists; a larger or real-traffic eval is available; the embedding model changes (new id, re-embed).
+
+## ADR-048: Two-stage semantic cache: embeddings for recall, an LLM judge for precision
+- Status: Accepted · Date: 2027-01-01 · Amends the threshold of ADR-047 (0.98 → 0.95) and ADR-041
+### Context
+ADR-047 raised the paraphrase hit rate from 11% to 27% but left a known wrong-hit class: with `SEMANTIC_SIMILARITY` embeddings, near-but-different questions score very high (argument swap 0.9975, `=` vs `==` 0.9763, simple vs compound interest 0.9753). No threshold separates them from valid paraphrases (lowest own-base paraphrase 0.914), so embeddings alone cannot reach 0 wrong hits. A wrong cache hit is worse than a miss.
+### Decision
+- **Stage 1, recall:** the pgvector nearest neighbour must score at or above `SEMCACHE_THRESHOLD`, now **0.95** (lower than ADR-047 because the judge catches the false candidates).
+- **Stage 2, precision:** a judge model is asked whether the cached question and the new question have the same correct answer. It is a chat call through the catalogue's provider adapter, an internal call like the embedder: no usage row, no rate-limit token. Temperature 0, `max_tokens` 8. The system prompt is strict: different numbers, order of items or arguments, operators, negation, units, entities or conditions mean DIFFERENT. Both questions go in as one quoted JSON object (`{cached_question, new_question}`), not as instructions. A hit is served only when the trimmed, uppercased reply **starts with `SAME`**. Anything else, any error and any timeout is a miss.
+- **Stored prompt:** migration `0006` adds nullable `semantic_cache.prompt_text`, exactly the text `semanticInput()` embeds. `insert` writes it, `nearest()` returns it. A row without it (written before 0006) cannot be verified: miss, reason `unverifiable`; such rows expire by TTL. Privacy: PII prompts never reach the semantic cache (ADR-012), so `prompt_text` is PII-free by construction. It is never logged and never returned to clients.
+- **Trace:** new reasons `verifier_rejected`, `verifier_failed`, `unverifiable`, `no_verifier`; new fields `verifier: same|different|error` and `verifier_ms`. `similarity` and `threshold` are shown on those too. The dashboard strip reads `semantic 0.993 · judge same` or `miss · judge: different (similar 0.998)`.
+- **Config:** `SEMCACHE_VERIFIER_MODEL` (public id; default `groq/qwen/qwen3.8-27b` when Groq is configured), `SEMCACHE_VERIFIER_TIMEOUT_MS` (default 1500; measured judge p50 149 ms, p95 362 ms), `SEMCACHE_VERIFIER_REASONING_EFFORT` (default `none` for the default model; reasoning models like gpt-oss need `low`). If no verifier resolves, semantic lookups still run but every candidate is a miss with reason `no_verifier`, plus a boot warning: **unverified hits are never served**. Tests and local runs point it at a fake or `mock-provider` (`SEMCACHE_VERIFIER_MODEL=mock/mock-small`). Render needs no new secret: the default judge uses the existing Groq key. The judge model is **internal**: it is resolved on the enabled provider's adapter (`resolveInternalChatModel`) but never added to the public catalogue, so clients cannot request it, routing and fallback never pick it, and it needs no `model_prices` row (it makes no usage rows). Rejected: listing it in `GROQ_MODELS`, which would publish it as a small-tier routing candidate at a guessed price and let chat traffic consume the judge's daily free-tier quota.
+- **Why Qwen:** Groq has no `llama-3.1-8b-instant` in its models list here. Four candidates (`allam-2-7b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, `openai/gpt-oss-safeguard-20b`) all answered 4 probe pairs correctly, including the swap. Qwen with `reasoning_effort: none` is non-reasoning and fast (120 to 260 ms).
+- **Eval** (`packages/semcache/eval`, 200 queries, native embeddings, judge `qwen/qwen3.8-27b`, results in `results/gemini-embedding-001-semantic_similarity-judge-qwen_qwen3.8-27b.json`):
+
+| Threshold | Embeddings alone: hit / wrong / negative false-hit | After judge: hit / wrong / negative false-hit | Judge calls (same / different / error) |
+|---|---|---|---|
+| 0.95 | 81% / 10 (11.0%) / 10% | **81% / 0 / 0%** | 91 (81 / 10 / 0) |
+| 0.97 | 49% / 7 (12.5%) / 7% | **49% / 0 / 0%** | 56 (49 / 7 / 0) |
+| Old setup (0.92, no task type) | 11% / 0 / 0% | n/a | n/a |
+
+  The judge rejected all 10 wrong candidates at 0.95, including the 0.9975 swap. 0.95 has the best hit rate with 0 wrong hits, so it is the default. Judge latency p50 149 ms, p95 362 ms, charged only on candidates (about 91 of 200 queries here). Hit rate 81% vs 11% before.
+- **Honest limits:** only 0.95 and 0.97 were judged, because Groq's free tier allows 100 requests per day per model; 0.90 and 0.92 would need more. The 200 queries are the author's own set (100 bases, each with one paraphrase and one hard negative), so 81% is not a production hit rate and "0 wrong hits" is "0 of 200". The judge is an LLM and can be wrong on unseen pairs.
+### Security: injection of the judge
+On a shared tenant (the public demo) an attacker could store a crafted question hoping to make the judge answer SAME for a later different question. Mitigations: the input injection guard runs before the cache; both questions are passed as quoted JSON data and the system prompt says to ignore instructions inside them; `max_tokens` 8 and the strict `SAME` prefix parse leave little room for a hijacked output; the cache is tenant-isolated, so normal tenants cannot poison each other. Residual risk is limited to wrong answers served within one shared tenant.
+### Alternatives
+- **Word-level rules** (compare numbers, operators, tokens): fragile and language-specific. Rejected.
+- **A reranker (Voyage):** another vendor and key, and a relevance score still needs a threshold. Rejected.
+- **Threshold alone:** cannot separate 0.9975 swaps from paraphrases at 0.914 (ADR-047). Rejected.
+- **Lower the threshold on old embeddings, or keep as is:** see ADR-047.
+### Consequences
+Hit rate rises to 81% with 0 wrong hits on the eval set. A semantic hit costs the embed (about 430 ms) plus the judge (about 150 ms p50), so it is not free. The judge adds a dependency on Groq (a failure is a miss, never a wrong hit), and the free tier's daily limit can turn hits into misses under load. Locally without Groq, no semantic hits are served unless a verifier is configured. Rows from before 0006 never hit.
+### Revisit when
+A larger eval or real traffic shows judge errors; the Groq model changes or is retired; a paid tier lifts the daily limit.

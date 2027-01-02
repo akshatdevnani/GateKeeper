@@ -43,14 +43,37 @@ export interface TraceGuardrails {
   };
 }
 
+/** Why the semantic cache did not answer (ADR-047). Present whenever `semantic` is not `hit`. */
+export type SemanticReason =
+  | 'below_threshold'
+  | 'no_entry'
+  | 'embed_failed'
+  | 'lookup_failed'
+  | 'exact_hit'
+  | 'pii'
+  | 'unavailable'
+  | 'tenant_disabled'
+  | 'not_eligible'
+  | 'no_store'
+  | 'unusable_hit'
+  | 'unverifiable'
+  | 'no_verifier'
+  | 'verifier_rejected'
+  | 'verifier_failed';
+
 export interface TraceCache {
   s: 'cache';
   ms: number;
   d: {
     exact: 'hit' | 'miss' | 'bypass';
     semantic: 'hit' | 'miss' | 'bypass' | 'skipped';
+    reason?: SemanticReason;
+    /** A hit's similarity, or the nearest row's on `below_threshold` and the verifier reasons. */
     similarity?: number;
     threshold?: number;
+    /** The judge's decision on a candidate above the threshold (ADR-048). */
+    verifier?: 'same' | 'different' | 'error';
+    verifier_ms?: number;
   };
 }
 

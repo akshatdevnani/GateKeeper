@@ -4,6 +4,12 @@ import {
   embedBatch,
   evaluate,
   fakeEmbed,
+  computeNearest,
+  judgeCandidates,
+  judgePair,
+  judgedMetricsAt,
+  judgeUserMessage,
+  JUDGE_SYSTEM_PROMPT,
   loadDataset,
   metricsAt,
   buildQueries,
@@ -186,5 +192,231 @@ describe('embedBatch', () => {
       [1, 0],
       [0, 1],
     ]);
+  });
+});
+
+describe('embedBatch with a task type (native Gemini API)', () => {
+  it('posts batchEmbedContents with the task type and dims, key in a header', async () => {
+    const seen: { url: string; headers: Record<string, string>; body: unknown }[] = [];
+    const fetchImpl = ((url: string, init: RequestInit) => {
+      seen.push({
+        url,
+        headers: init.headers as Record<string, string>,
+        body: JSON.parse(init.body as string),
+      });
+      return Promise.resolve(
+        new Response(JSON.stringify({ embeddings: [{ values: [1, 0] }, { values: [0, 1] }] }), {
+          status: 200,
+        }),
+      );
+    }) as unknown as typeof fetch;
+    const out = await embedBatch(
+      {
+        baseUrl: 'http://x/v1beta/',
+        apiKey: 'secret',
+        model: 'gemini-embedding-001',
+        dimensions: 2,
+        taskType: 'SEMANTIC_SIMILARITY',
+        fetchImpl,
+      },
+      ['a', 'b'],
+    );
+    expect(out).toEqual([
+      [1, 0],
+      [0, 1],
+    ]);
+    expect(seen[0]?.url).toBe('http://x/v1beta/models/gemini-embedding-001:batchEmbedContents');
+    expect(seen[0]?.headers['x-goog-api-key']).toBe('secret');
+    expect(seen[0]?.url).not.toContain('secret');
+    expect(seen[0]?.body).toEqual({
+      requests: ['a', 'b'].map((text) => ({
+        model: 'models/gemini-embedding-001',
+        content: { parts: [{ text }] },
+        taskType: 'SEMANTIC_SIMILARITY',
+        outputDimensionality: 2,
+      })),
+    });
+  });
+
+  it('retries 429 and rejects a wrong dimension', async () => {
+    let calls = 0;
+    const fetchImpl = (() => {
+      calls++;
+      return Promise.resolve(
+        calls === 1
+          ? new Response('', { status: 429 })
+          : new Response(JSON.stringify({ embeddings: [{ values: [1, 0, 0] }] }), { status: 200 }),
+      );
+    }) as typeof fetch;
+    const delays: number[] = [];
+    await expect(
+      embedBatch(
+        {
+          baseUrl: 'http://x',
+          apiKey: 'k',
+          model: 'm',
+          dimensions: 2,
+          taskType: 'SEMANTIC_SIMILARITY',
+          fetchImpl,
+          sleep: (ms) => {
+            delays.push(ms);
+            return Promise.resolve();
+          },
+        },
+        ['a'],
+      ),
+    ).rejects.toThrow('expected 2 dimensions, got 3');
+    expect(delays).toEqual([60_000]);
+  });
+});
+
+describe('similarityExtremes', () => {
+  it('reports the lowest own-base paraphrase and the highest negative', () => {
+    const items: EvalItem[] = [0, 1].map((i) => ({
+      id: `x${i}`,
+      domain: 'd',
+      base: `b${i}`,
+      paraphrase: `p${i}`,
+      negative: `n${i}`,
+    }));
+    const result = evaluate(
+      items,
+      {
+        bases: [
+          [1, 0],
+          [0, 1],
+        ],
+        paraphrases: [
+          [0.8, 0.6],
+          [0.6, 0.8],
+        ],
+        negatives: [
+          [0.28, 0.96],
+          [0.6, 0.8],
+        ],
+      },
+      [0.9],
+    );
+    expect(result.extremes).toEqual({
+      minParaphraseOwn: 0.8,
+      maxNegative: 0.96,
+      maxParaphraseWrongBase: null,
+    });
+  });
+});
+
+describe('judge stage', () => {
+  const reply = (content: string) =>
+    new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+  const opts = (fetchImpl: typeof fetch) => ({
+    baseUrl: 'http://x/v1/',
+    apiKey: 'k',
+    model: 'judge',
+    fetchImpl,
+    sleep: () => Promise.resolve(),
+  });
+
+  it('posts a strict, deterministic request with the questions as JSON data', async () => {
+    let seen: {
+      url: string;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    } | null = null;
+    const fetchImpl = ((url: string, init: RequestInit) => {
+      seen = {
+        url,
+        headers: init.headers as Record<string, string>,
+        body: JSON.parse(init.body as string) as Record<string, unknown>,
+      };
+      return Promise.resolve(reply(' same\n'));
+    }) as unknown as typeof fetch;
+    const out = await judgePair({ ...opts(fetchImpl), reasoningEffort: 'none' }, 'a "b"', 'c');
+    expect(out.verdict).toBe('same');
+    expect(seen).toMatchObject({
+      url: 'http://x/v1/chat/completions',
+      body: { model: 'judge', temperature: 0, max_tokens: 8, reasoning_effort: 'none' },
+    });
+    const messages = (seen as unknown as { body: { messages: { content: string }[] } }).body
+      .messages;
+    expect(messages[0]?.content).toBe(JUDGE_SYSTEM_PROMPT);
+    expect(JSON.parse(messages[1]?.content ?? '')).toEqual(
+      JSON.parse(judgeUserMessage('a "b"', 'c')),
+    );
+  });
+
+  it('only a reply starting with SAME counts as same; 400 is an error without retry; 429 retries', async () => {
+    const one = (r: () => Response) =>
+      judgePair(
+        opts(() => Promise.resolve(r())),
+        'a',
+        'b',
+      );
+    expect((await one(() => reply('DIFFERENT'))).verdict).toBe('different');
+    expect((await one(() => reply('I think they are the SAME'))).verdict).toBe('different');
+    expect((await one(() => new Response('', { status: 400 }))).verdict).toBe('error');
+    let calls = 0;
+    const flaky = (() => {
+      calls++;
+      return Promise.resolve(calls === 1 ? new Response('', { status: 429 }) : reply('SAME'));
+    }) as typeof fetch;
+    expect((await judgePair(opts(flaky), 'a', 'b')).verdict).toBe('same');
+    expect(calls).toBe(2);
+  });
+
+  const items: EvalItem[] = [0, 1].map((i) => ({
+    id: `x${i}`,
+    domain: 'd',
+    base: `base ${i}`,
+    paraphrase: `para ${i}`,
+    negative: `neg ${i}`,
+  }));
+  const vectors = {
+    bases: [
+      [1, 0],
+      [0, 1],
+    ],
+    paraphrases: [
+      [1, 0],
+      [0, 1],
+    ],
+    negatives: [
+      [0.99, 0.14], // close to base 0: an embedding-only false hit
+      [0.5, 0.87],
+    ],
+  };
+
+  it('counts a query as a hit only when the judge agrees, and rejects false hits', async () => {
+    const nearest = computeNearest(items, vectors);
+    const asked: string[] = [];
+    const fetchImpl = ((_url: string, init: RequestInit) => {
+      const { cached_question: c, new_question: q } = JSON.parse(
+        (JSON.parse(init.body as string) as { messages: { content: string }[] }).messages[1]
+          ?.content ?? '',
+      ) as { cached_question: string; new_question: string };
+      asked.push(`${c}|${q}`);
+      return Promise.resolve(reply(q.startsWith('neg') ? 'DIFFERENT' : 'SAME'));
+    }) as unknown as typeof fetch;
+    const { verdicts, latenciesMs } = await judgeCandidates(nearest, items, 0.9, opts(fetchImpl));
+    expect(asked).not.toContain('base 1|neg 1');
+    expect(latenciesMs.length).toBe(verdicts.size);
+    const embeddingOnly = metricsAt(nearest, 0.9);
+    expect(embeddingOnly.negativeHits).toBeGreaterThan(0);
+    const judged = judgedMetricsAt(nearest, verdicts, 0.9);
+    expect(judged).toMatchObject({
+      hits: 2,
+      wrongHits: 0,
+      judgeCalls: 3,
+      judgeSame: 2,
+      judgeDifferent: 1,
+      judgeErrors: 0,
+    });
+    expect(judged.negativeHits).toBe(0);
+  });
+
+  it('treats a missing verdict as an error and a miss', () => {
+    const nearest = computeNearest(items, vectors);
+    const judged = judgedMetricsAt(nearest, new Map(), 0.9);
+    expect(judged.hits).toBe(0);
+    expect(judged.judgeErrors).toBe(judged.judgeCalls);
   });
 });

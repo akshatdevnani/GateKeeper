@@ -56,6 +56,42 @@ describe('buildStrip', () => {
     expect(steps[4]?.summary).toBe('semantic 0.943');
   });
 
+  it('explains a semantic miss: nearest similarity below the threshold, or another reason', () => {
+    const cache = (d: Record<string, unknown>) =>
+      buildStrip(parseTrace(JSON.stringify([{ s: 'cache', ms: 5, d }])), 200)[4]?.summary;
+    expect(
+      cache({
+        exact: 'miss',
+        semantic: 'miss',
+        reason: 'below_threshold',
+        similarity: 0.7771,
+        threshold: 0.95,
+      }),
+    ).toBe('miss · nearest 0.78 < 0.95');
+    expect(cache({ exact: 'miss', semantic: 'miss', reason: 'embed_failed' })).toBe(
+      'miss · embed failed',
+    );
+    expect(
+      cache({
+        exact: 'miss',
+        semantic: 'miss',
+        reason: 'verifier_rejected',
+        similarity: 0.9975,
+        verifier: 'different',
+      }),
+    ).toBe('miss · judge: different (similar 0.998)');
+    expect(cache({ exact: 'miss', semantic: 'miss', reason: 'verifier_failed' })).toBe(
+      'miss · judge failed',
+    );
+    expect(cache({ exact: 'miss', semantic: 'hit', similarity: 0.9927, verifier: 'same' })).toBe(
+      'semantic 0.993 · judge same',
+    );
+    expect(cache({ exact: 'bypass', semantic: 'bypass', reason: 'no_store' })).toBe(
+      'bypass · no store',
+    );
+    expect(cache({ exact: 'miss', semantic: 'miss' })).toBe('miss');
+  });
+
   it('shows a stream (no output stage) as provider done, output skipped', () => {
     const trace = parseTrace(
       '[{"s":"auth","ms":1,"d":{}},{"s":"provider","ms":9,"d":{"attempts":[{"model":"m","outcome":"ok","ms":9}],"fallback":false}}]',

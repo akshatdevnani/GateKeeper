@@ -98,7 +98,7 @@ PK `(provider, model, effective_from)`; migration 0003 adds `CHECK (effective_fr
 - Partitions: the migration creates the current month + 3 ahead + a `DEFAULT` partition. The gateway runs an idempotent `ensure_partitions()` at boot and daily, guarded by a Postgres advisory lock so only one replica does it. Retention = `DROP` old partitions.
 
 ### semantic_cache
-Migration `0005_semantic_cache.sql` (`CREATE EXTENSION IF NOT EXISTS vector`; needs pgvector ≥ 0.8). Implemented in `packages/semcache`; rationale in [ADR-035](DESIGN_DECISIONS.md). **No prompt text is stored**, only the embedding and the response entry.
+Migration `0005_semantic_cache.sql` (`CREATE EXTENSION IF NOT EXISTS vector`; needs pgvector ≥ 0.8). Implemented in `packages/semcache`; rationale in [ADR-035](DESIGN_DECISIONS.md). Since ADR-048 (migration `0006_semantic_cache_prompt_text.sql`) the embedded text is stored in `prompt_text` so a judge can verify candidates.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -108,15 +108,16 @@ Migration `0005_semantic_cache.sql` (`CREATE EXTENSION IF NOT EXISTS vector`; ne
 | context_hash | bytea NOT NULL, `CHECK (octet_length = 32)` | SHA-256 of the canonical request without the user message: system/developer prompt, sampling params, `response_format`, `max_tokens`. Replaces the planned `sys_hash`. |
 | embedding_model | text NOT NULL | ADR-011; a model change simply misses |
 | embedding | vector(768) NOT NULL | fixed dimension; changing the model means a new column + re-embedding |
+| prompt_text | text NULL | exactly what `semanticInput()` embeds (system context is excluded; it is in `context_hash`). PII-free by construction: PII prompts skip the semantic cache (ADR-012). NULL on rows written before 0006: they cannot be verified and never hit (`unverifiable`); they expire by TTL. Never logged or returned to clients (ADR-048). |
 | response | jsonb NOT NULL | `CacheEntry` v1 (masked content, finish reason `stop`, original token counts, provider, public model); zod-validated on read |
 | hits | int NOT NULL DEFAULT 0 | incremented in the background on a hit |
 | created_at | timestamptz NOT NULL DEFAULT now() | |
 | expires_at | timestamptz NOT NULL | now + `SEMCACHE_TTL_S` (7 days) |
 
-There is **no `masked_prompt` column** (deviation from the original plan, for privacy).
+`prompt_text` plays the role of the originally planned `masked_prompt`.
 
 Indexes: HNSW `semantic_cache_embedding_idx (embedding vector_cosine_ops)`, btree `semantic_cache_scope_idx (tenant_id, model, context_hash, embedding_model)`, btree `semantic_cache_expires_idx (expires_at)`.
-Lookup: `tenant_id`, `model`, `context_hash`, `embedding_model` equal, `expires_at > now()`, cosine distance ≤ `1 − threshold`; `ORDER BY embedding <=> $q LIMIT 10` in a `MATERIALIZED` CTE, then an exact re-sort and `LIMIT 1`. Expired rows are purged daily in batches of 1000.
+Lookup: `tenant_id`, `model`, `context_hash`, `embedding_model` equal, `expires_at > now()`, no distance cap in SQL since ADR-047 (the threshold is applied in TypeScript so a miss can report the nearest similarity); `ORDER BY embedding <=> $q LIMIT 10` in a `MATERIALIZED` CTE, then an exact re-sort and `LIMIT 1`. Expired rows are purged daily in batches of 1000.
 **Pitfall:** HNSW filters after the approximate search, so strict tenant/model filters can return zero rows even when matches exist. Each lookup runs in a transaction with `SET LOCAL hnsw.iterative_scan = relaxed_order`, `hnsw.ef_search = 100` and a `statement_timeout` (the 100 ms lookup deadline); covered by an integration test with 300 nearer rows of another tenant.
 
 ## Week 4 part 1: no migration, new read paths

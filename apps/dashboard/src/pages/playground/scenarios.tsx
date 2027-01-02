@@ -136,7 +136,7 @@ export const ParaphraseScenario = (p: ScenarioProps) => (
     {...p}
     title="Ask, then paraphrase"
     blurb="The second wording should be answered from the semantic cache: same answer, ~$0, far lower latency."
-    prompts={['What is the capital city of France?', 'Which city serves as the capital of France?']}
+    prompts={['What is the capital city of France?', 'Which city is the capital of France?']}
   />
 );
 

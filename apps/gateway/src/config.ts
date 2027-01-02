@@ -82,6 +82,7 @@ const configSchema = z.object({
   MOCKB_MODELS: modelList('mock-small,mock-large'),
   GEMINI_API_KEY: z.string().min(1).optional(),
   GEMINI_BASE_URL: httpUrl.default('https://generativelanguage.googleapis.com/v1beta/openai/'),
+  GEMINI_NATIVE_BASE_URL: httpUrl.default('https://generativelanguage.googleapis.com/v1beta'),
   GEMINI_MODELS: modelList('gemini-3.1-flash-lite,gemini-3.8-flash'),
   GEMINI_EMBEDDING_MODELS: optionalModelList('gemini-embedding-001'),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
@@ -102,9 +103,12 @@ const configSchema = z.object({
   CACHE_MAX_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
   CACHE_MAX_ENTRY_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(65_536),
   SEMCACHE_EMBEDDING_MODEL: z.string().min(1).optional(),
-  SEMCACHE_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.92),
+  SEMCACHE_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.95),
   SEMCACHE_EMBED_TIMEOUT_MS: timerMs(1000),
   SEMCACHE_LOOKUP_TIMEOUT_MS: timerMs(100),
+  SEMCACHE_VERIFIER_MODEL: z.string().min(1).optional(),
+  SEMCACHE_VERIFIER_TIMEOUT_MS: timerMs(1500),
+  SEMCACHE_VERIFIER_REASONING_EFFORT: z.string().min(1).optional(),
   SEMCACHE_TTL_S: z.coerce.number().int().min(1).max(31_536_000).default(604_800),
   PII_MASKING: z.enum(['on', 'off']).default('on'),
   INJECTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.8),
@@ -221,9 +225,16 @@ export interface Config extends DatabaseConfig {
    * (`gemini/gemini-embedding-001`) when the catalogue has it, otherwise semantic cache off.
    */
   readonly semcacheEmbeddingModel: string | undefined;
+  /** Native Gemini API base, used for the semantic-cache embedder's SEMANTIC_SIMILARITY task type (ADR-047). */
+  readonly geminiNativeBaseUrl: string;
   readonly semcacheThreshold: number;
   readonly semcacheEmbedTimeoutMs: number;
   readonly semcacheLookupTimeoutMs: number;
+  /** Public id of the chat model that verifies semantic candidates (ADR-048); undefined = built-in default. */
+  readonly semcacheVerifierModel: string | undefined;
+  readonly semcacheVerifierTimeoutMs: number;
+  /** Extra `reasoning_effort` sent to the verifier model; undefined = built-in default's value. */
+  readonly semcacheVerifierReasoningEffort: string | undefined;
   readonly semcacheTtlS: number;
   readonly piiMasking: boolean;
   readonly injectionThreshold: number;
@@ -391,9 +402,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     cacheMaxTemperature: e.CACHE_MAX_TEMPERATURE,
     cacheMaxEntryBytes: e.CACHE_MAX_ENTRY_BYTES,
     semcacheEmbeddingModel: e.SEMCACHE_EMBEDDING_MODEL,
+    geminiNativeBaseUrl: e.GEMINI_NATIVE_BASE_URL,
     semcacheThreshold: e.SEMCACHE_THRESHOLD,
     semcacheEmbedTimeoutMs: e.SEMCACHE_EMBED_TIMEOUT_MS,
     semcacheLookupTimeoutMs: e.SEMCACHE_LOOKUP_TIMEOUT_MS,
+    semcacheVerifierModel: e.SEMCACHE_VERIFIER_MODEL,
+    semcacheVerifierTimeoutMs: e.SEMCACHE_VERIFIER_TIMEOUT_MS,
+    semcacheVerifierReasoningEffort: e.SEMCACHE_VERIFIER_REASONING_EFFORT,
     semcacheTtlS: e.SEMCACHE_TTL_S,
     piiMasking: e.PII_MASKING === 'on',
     injectionThreshold: e.INJECTION_THRESHOLD,

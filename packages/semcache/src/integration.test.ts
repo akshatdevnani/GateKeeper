@@ -201,6 +201,30 @@ describe.skipIf(!pgUp)('SemanticCache (Postgres + pgvector)', () => {
     expect(await cache.lookup({ ...key(tenantA, vec(5, 2)), threshold: 0.95 })).toBeNull();
   });
 
+  it('nearest() reports a below-threshold row without its response, and null for an empty scope', async () => {
+    const id = await cache.insert({ ...key(tenantA, vec(0.1, 7)), entry: entry('far-away') });
+    const far = await cache.nearest({ ...key(tenantA, vec(5, 7)), threshold: 0.99 });
+    expect(far).toMatchObject({ id, entry: null, aboveThreshold: false });
+    expect(far?.similarity).toBeLessThan(0.99);
+    const close = await cache.nearest({ ...key(tenantA, vec(0.1, 7)), threshold: 0.99 });
+    expect(close).toMatchObject({ id, aboveThreshold: true });
+    expect(close?.entry?.content).toBe('far-away');
+    expect(await cache.nearest({ ...key(tenantB, vec(0.1, 7)), threshold: 0.99 })).toBeNull();
+  });
+
+  it('stores the prompt text and returns it from nearest(); rows without one give null', async () => {
+    await cache.insert({
+      ...key(tenantA, vec(0.1, 9)),
+      entry: entry('with-text'),
+      promptText: 'what is the capital of france',
+    });
+    const withText = await cache.nearest({ ...key(tenantA, vec(0.1, 9)), threshold: 0.95 });
+    expect(withText?.promptText).toBe('what is the capital of france');
+    await cache.insert({ ...key(tenantA, vec(0.1, 11)), entry: entry('no-text') });
+    const noText = await cache.nearest({ ...key(tenantA, vec(0.1, 11)), threshold: 0.95 });
+    expect(noText).toMatchObject({ aboveThreshold: true, promptText: null });
+  });
+
   it('filters by tenant, model, context hash and embedding model', async () => {
     await cache.insert({ ...key(tenantA, vec(0.1, 3)), entry: entry('scoped') });
     const q = { ...key(tenantA, vec(0.1, 3)), threshold: 0.95 };

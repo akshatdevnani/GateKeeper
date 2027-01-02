@@ -24,9 +24,14 @@ const semantic = new SemanticCache(pgPool, { ttlSeconds: 604_800, efSearch: 100 
 const text = semanticInput(body);                                   // the only text that is embedded
 const found = await semantic.lookup({
   tenantId, model: publicModelId, contextHash: contextHash(body),
-  embeddingModel, embedding, threshold: 0.92,
+  embeddingModel, embedding, threshold: 0.95,
 });                                                                  // { id, similarity, entry } | null
-await semantic.insert({ tenantId, model, contextHash, embeddingModel, embedding, entry });
+const near = await semantic.nearest({ /* same input as lookup */ });
+// -> { id, similarity, entry | null, aboveThreshold, promptText | null } | null: the nearest row even below the
+//    threshold (entry is read only when it passes), so a miss can report how close it was (ADR-047).
+//    promptText is the stored question (null for rows written before migration 0006), which the gateway
+//    hands to an LLM judge before serving a candidate (ADR-048)
+await semantic.insert({ tenantId, model, contextHash, embeddingModel, embedding, entry, promptText: text });
 await semantic.recordHit(found.id);
 await semantic.purgeExpired(1000);                                   // number deleted
 

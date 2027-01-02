@@ -104,7 +104,11 @@ A provider is enabled only when its required setting is present (empty strings c
 | `CACHE_MAX_TEMPERATURE` | `0.2` | Requests above it, or without a `temperature`, are not cached |
 | `CACHE_MAX_ENTRY_BYTES` | `65536` | Larger answers are not cached (min 1024) |
 | `SEMCACHE_EMBEDDING_MODEL` | `gemini/gemini-embedding-001` if configured | Public id of an embedding model. None available = semantic cache off. docker compose defaults it to `mock/mock-embed` |
-| `SEMCACHE_THRESHOLD` | `0.92` | Minimum cosine similarity (ADR-041; measured: 0.95 gives a 4% hit rate, 0.90 a real wrong hit) |
+| `SEMCACHE_THRESHOLD` | `0.95` | Minimum cosine similarity for a candidate; the judge confirms it (ADR-048: 81% hit, 0 wrong hits in the 200-query eval; embeddings alone give 10 wrong hits at 0.95) |
+| `SEMCACHE_VERIFIER_MODEL` | `groq/qwen/qwen3.8-27b` when Groq is configured | Judge model (public id). Unresolved: every candidate is a miss (`no_verifier`) and a boot warning is logged. No new secret on Render (uses `GROQ_API_KEY`). Local: `mock/mock-small` |
+| `SEMCACHE_VERIFIER_TIMEOUT_MS` | `1500` | Judge budget (measured p50 149 ms, p95 362 ms); a timeout is a miss |
+| `SEMCACHE_VERIFIER_REASONING_EFFORT` | `none` for the default model | Sent as `reasoning_effort` (gpt-oss models need `low`) |
+| `GEMINI_NATIVE_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | Base of the native Gemini `embedContent` call used by the semantic cache when its embedder is a `gemini/*` model (uses the Gemini provider key; tests point it at a local fake) |
 | `SEMCACHE_LOOKUP_TIMEOUT_MS` | `100` | Deadline for the pgvector lookup (also its `statement_timeout`); on timeout the request goes upstream |
 | `SEMCACHE_EMBED_TIMEOUT_MS` | `1000` | Slower embedding = the lookup is skipped (the answer is still stored, embedded in the background). An eligible miss can add up to this much latency (ADR-041) |
 | `SEMCACHE_TTL_S` | `604800` | Semantic row lifetime; expired rows are purged daily |

@@ -37,8 +37,13 @@ export interface GuardrailsDetail {
 export interface CacheDetail {
   exact?: string;
   semantic?: string;
+  /** Why the semantic cache did not answer (gateway ADR-047). */
+  reason?: string;
   similarity?: number;
   threshold?: number;
+  /** The judge's decision on a candidate above the threshold (gateway ADR-048). */
+  verifier?: 'same' | 'different' | 'error';
+  verifier_ms?: number;
 }
 export interface RouteDetail {
   requested?: string;
@@ -146,9 +151,23 @@ function summarize(name: StageName, d: Record<string, unknown>): string {
       const c = d as CacheDetail;
       if (c.exact === 'hit') return 'exact hit';
       if (c.semantic === 'hit') {
-        return c.similarity === undefined ? 'semantic hit' : `semantic ${c.similarity.toFixed(3)}`;
+        const sim =
+          c.similarity === undefined ? 'semantic hit' : `semantic ${c.similarity.toFixed(3)}`;
+        return c.verifier === 'same' ? `${sim} · judge same` : sim;
       }
-      return c.exact === 'bypass' ? 'bypass' : 'miss';
+      if (c.exact === 'bypass') {
+        return c.reason ? `bypass · ${c.reason.replaceAll('_', ' ')}` : 'bypass';
+      }
+      if (c.reason === 'verifier_rejected') {
+        const sim = c.similarity === undefined ? '' : ` (similar ${c.similarity.toFixed(3)})`;
+        return `miss · judge: different${sim}`;
+      }
+      if (c.reason === 'verifier_failed') return 'miss · judge failed';
+      if (c.reason === 'below_threshold' && c.similarity !== undefined) {
+        const threshold = c.threshold === undefined ? '' : ` < ${c.threshold.toFixed(2)}`;
+        return `miss · nearest ${c.similarity.toFixed(2)}${threshold}`;
+      }
+      return c.reason ? `miss · ${c.reason.replaceAll('_', ' ')}` : 'miss';
     }
     case 'route': {
       const r = d as RouteDetail;

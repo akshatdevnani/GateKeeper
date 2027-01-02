@@ -59,7 +59,7 @@ Endpoints: `POST /v1/chat/completions` (stream and non-stream), `POST /v1/embedd
   - If PII is detected: build the exact-cache key from the raw normalised request, store the masked response, and skip the semantic cache (ADR-012).
   - The `x-gatekeeper-cache: no-store` request header bypasses the cache.
   - Use the semantic cache only for single-turn requests (system prompt + one user message), filtered by tenant, model and system-prompt hash.
-  - Default similarity threshold: 0.92 cosine (ADR-041, from the paraphrase eval; was 0.95). Always measure the **wrong-hit rate** as well as the hit rate.
+  - Two-stage (ADR-048): similarity candidates at 0.95 cosine (native `SEMANTIC_SIMILARITY` embeddings, ADR-047) are confirmed by an LLM judge (`SEMCACHE_VERIFIER_MODEL`, default Groq `qwen/qwen3.8-27b`); the stored `prompt_text` is compared to the new question and only a reply starting with `SAME` serves a hit, any error is a miss, and no judge means no semantic hits. Always measure the **wrong-hit rate** as well as the hit rate.
   - Pick one embedding model and keep its dimension fixed. Changing it means a new column and re-embedding.
 - **PII:**
   - Detect cards (Luhn), Aadhaar (Verhoeff), PAN (`AAAAA9999A`), emails, phone numbers and API-key/secret patterns.
@@ -79,7 +79,7 @@ Endpoints: `POST /v1/chat/completions` (stream and non-stream), `POST /v1/embedd
 | Validation | zod | HTTP bodies, env config and provider responses |
 | Redis | ioredis | Local Redis via Docker; Upstash (`rediss://`) in prod |
 | Postgres | `pg` + plain SQL migrations | Local `pgvector/pgvector` image; Neon in prod |
-| Embeddings | Gemini `gemini-embedding-001` at 768 dims in **both** dev and prod (ADR-011) | Same vector space so hit-rate measurements transfer; tests use a fake embedder; 1000 ms embed timeout → skip (ADR-041; was 80 ms) |
+| Embeddings | Gemini `gemini-embedding-001` at 768 dims in **both** dev and prod (ADR-011); the semantic cache calls the native `embedContent` with `taskType: SEMANTIC_SIMILARITY` (ADR-047, model id `…#semantic_similarity`) | Candidates above 0.95 are confirmed by a Groq judge (ADR-048, no new secret); same vector space so hit-rate measurements transfer; tests use a fake embedder; 1000 ms embed timeout → skip (ADR-041; was 80 ms) |
 | Dashboard auth | Hand-rolled GitHub OAuth on the gateway, allowlisted logins, HMAC-signed httpOnly session cookie, CSRF via SameSite=Lax + JSON + Origin (ADR-016, ADR-044); `ADMIN_DEV_LOGIN` for local dev only | Vercel rewrites `/api/*` to the gateway so cookies are first-party |
 | Providers | OpenAI-compatible adapter + native Anthropic adapter | Ollama and `mock-provider` keep development at $0 |
 | Dashboard | React + Vite + Recharts | Vercel |
@@ -125,7 +125,7 @@ Packages must not import from `apps/`. Each package has its own README and tests
 - `api_keys`(id, tenant_id, key_hash UNIQUE, prefix, name, rpm, burst, debug_trace bool, revoked_at, last_used_at, created_at)
 - `usage`(id, ts, request_id, tenant_id, key_id, provider, model, route, input_tokens, output_tokens, cached_input_tokens, usage_estimated bool, cost_micros, ttft_ms, latency_ms, overhead_ms, status, cache, fallback bool, attempts, client_aborted bool, error_code). Range-partitioned by month on `ts`; PK `(id, ts)`, `UNIQUE(request_id, ts)` with `ts` fixed at request start; advisory-locked `ensure_partitions()` at boot and daily (ADR-010).
 - `model_prices`(provider, model, input_micros_per_mtok, output_micros_per_mtok, cached_input_micros_per_mtok, effective_from)
-- `semantic_cache`(id, tenant_id, model, context_hash, embedding_model, embedding vector(768), response jsonb, hits, created_at, expires_at). `context_hash` covers the system prompt, sampling params and `response_format`; no prompt text is stored (ADR-035). HNSW index with `vector_cosine_ops` plus a tenant/model/context/embedding-model filter index.
+- `semantic_cache`(id, tenant_id, model, context_hash, embedding_model, embedding vector(768), response jsonb, hits, created_at, expires_at). `context_hash` covers the system prompt, sampling params and `response_format`; `prompt_text` (nullable, migration 0006) holds exactly the embedded text, PII-free by construction, so a judge can verify candidates (ADR-048). HNSW index with `vector_cosine_ops` plus a tenant/model/context/embedding-model filter index.
 
 ## Commands
 Run from the repo root. Requires Node 26 LTS (`.nvmrc`) and pnpm 12.23.0 (`packageManager`).
@@ -143,7 +143,7 @@ pnpm test                    # Vitest, all workspaces (integration tests need `d
 pnpm test:compat             # black-box: official openai SDK vs real gateway + mock-provider processes (needs docker Postgres)
 pnpm test:system             # multi-process: 3 gateways share one rate limit/budget; fallback + chaos (needs docker Postgres + Redis; uses Redis DB 15)
 pnpm test:compat:live        # opt-in: 2 tiny requests to Groq free tier via the gateway (loads .env; sets GK_LIVE=1)
-pnpm eval:semcache           # paraphrase eval: hit and wrong-hit rate at 0.90/0.95/0.98 (loads .env, needs GEMINI_API_KEY; `--embedder fake` for an offline smoke run)
+pnpm eval:semcache           # paraphrase eval: hit and wrong-hit rate at 0.90/0.95/0.98; `--judge-model` adds the LLM judge (loads .env, needs GEMINI_API_KEY; `--embedder fake` for an offline smoke run)
 pnpm db:migrate              # apply db/migrations/*.sql (also runs at gateway boot unless MIGRATE_ON_BOOT=false)
 pnpm db:seed                 # local-dev tenant + a NEW internal key printed once (refuses NODE_ENV=production)
 pnpm admin tenant:list       # admin CLI straight to Postgres: tenant:create|list|disable|enable, key:create|list|revoke (--help)
@@ -181,7 +181,7 @@ TypeScript rules that follow from native type stripping (ADR-020): no `enum`, `n
 
 **Week 3: cache and guardrails**
 - [x] Exact cache (Redis, TTL) and semantic cache (pgvector HNSW), with cache hits replayed as SSE
-- [x] 200-question paraphrase set; report hit rate and wrong-hit rate at thresholds 0.90, 0.95 and 0.98 (100 bases, each with a paraphrase and a negative = 200 queries, Gemini 768 dims, 2026-12-29: hit rate 21% / 11% / 4% / 1% at 0.90 / 0.92 / 0.95 / 0.98; one wrong hit at 0.90 (simple vs compound interest), 0 at 0.92 and above; default threshold now 0.92, embed timeout 1000 ms, ADR-041)
+- [x] 200-question paraphrase set; report hit rate and wrong-hit rate at thresholds 0.90, 0.95 and 0.98 (100 bases, each with a paraphrase and a negative = 200 queries, Gemini 768 dims, 2026-12-29: hit rate 21% / 11% / 4% / 1% at 0.90 / 0.92 / 0.95 / 0.98; one wrong hit at 0.90 (simple vs compound interest), 0 at 0.92 and above; default threshold now 0.92, embed timeout 1000 ms, ADR-041). Re-run 2026-12-31 with the native API and `taskType: SEMANTIC_SIMILARITY`: hit rate 100% / 98% / 81% / 27% at 0.90 / 0.92 / 0.95 / 0.98 but wrong hits 59 / 33 / 10 / 1 (negatives score up to 0.9975); default threshold was then 0.98 (27% hit, 1 wrong hit), ADR-047. Re-run 2026-01-01 with an LLM judge on candidates: 81% hit, 0 wrong hits, 0% negative false-hit at 0.95; default threshold now 0.95 + judge, ADR-048)
 - [x] `packages/pii-scrub`: detectors, reversible placeholders, streaming-safe restore
 - [x] Injection scoring (heuristics; the LLM classifier is deferred), `400` policy block, attack test cases (OWASP LLM01): 42/47 detected, 1/47 false positive
 - [x] `response_format` JSON-schema validation for non-stream responses

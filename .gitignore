@@ -32,3 +32,5 @@ load/results/
 .idea/
 .DS_Store
 Thumbs.db
+
+packages/semcache/eval/.cache/

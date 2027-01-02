@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Redis } from 'ioredis';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { monthOf, spendKey } from '@gatekeeper/ratelimit';
 import { createMockServer } from '../../../mock-provider/src/server.ts';
@@ -29,6 +29,8 @@ let testDb: TestDatabase;
 let mock: Server;
 let mockStats: MockStats;
 let mockUrl: string;
+// Scripted verifier (judge) upstream, wired in as the mockb provider.
+let judge: Fake;
 let redis: Redis;
 let seq = 0;
 const redisKeysToClean: string[] = [];
@@ -60,6 +62,8 @@ async function startGateway(
     REDIS_URL,
     SEMCACHE_EMBEDDING_MODEL: 'mock/mock-embed',
     SEMCACHE_THRESHOLD: '0.8',
+    MOCKB_BASE_URL: `${judge.url}/v1`,
+    SEMCACHE_VERIFIER_MODEL: 'mockb/mock-small',
     ...env,
   };
   if (merged['REDIS_URL'] === '') delete merged['REDIS_URL'];
@@ -75,13 +79,18 @@ interface Tenant {
   apiKey: string;
 }
 
-async function makeTenant(budgetMicros = 1_000_000_000): Promise<Tenant> {
+async function makeTenant(budgetMicros = 1_000_000_000, debugTrace = false): Promise<Tenant> {
   const tenant = await createTenant(testDb.pool, {
     name: `cache-it-${++seq}`,
     plan: 'internal',
     monthlyBudgetMicros: budgetMicros,
   });
-  const created = await createKey(testDb.pool, { tenantId: tenant.id, rpm: 6000, burst: 600 });
+  const created = await createKey(testDb.pool, {
+    tenantId: tenant.id,
+    rpm: 6000,
+    burst: 600,
+    debugTrace,
+  });
   redisKeysToClean.push(spendKey(tenant.id, month));
   return { tenantId: tenant.id, apiKey: created.key };
 }
@@ -99,6 +108,12 @@ beforeAll(async () => {
   mockStats = created.stats;
   await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', resolve));
   mockUrl = `http://127.0.0.1:${(mock.address() as AddressInfo).port}`;
+  judge = await startFake();
+});
+
+beforeEach(() => {
+  judge.content = 'SAME';
+  judge.bodies.length = 0;
 });
 
 afterAll(async () => {
@@ -367,6 +382,152 @@ describe('semantic cache', () => {
     expect(reworded.res.status).toBe(200);
     expect(cacheHeader(reworded.res)).toBe('miss');
     await reworded.res.text();
+  });
+});
+
+describe('semantic outcome in the trace (ADR-047)', () => {
+  const cacheStage = (res: Response): Record<string, unknown> => {
+    const stages = JSON.parse(res.headers.get('x-gatekeeper-trace') ?? '[]') as {
+      s: string;
+      d: Record<string, unknown>;
+    }[];
+    return stages.find((s) => s.s === 'cache')?.d ?? {};
+  };
+
+  it('reports no_entry, then a hit, then below_threshold with the nearest similarity', async () => {
+    const r = await startGateway();
+    const t = await makeTenant(1_000_000_000, true);
+    const first = await chat(r, t);
+    expect(cacheStage(first.res)).toMatchObject({
+      exact: 'miss',
+      semantic: 'miss',
+      reason: 'no_entry',
+    });
+    await first.res.text();
+    await waitFor(async () => (await semanticRows(t)) === 1, 'semantic insert');
+
+    const hit = await chat(r, t, {
+      messages: [{ role: 'user', content: 'what is the capital city of france' }],
+    });
+    const hitStage = cacheStage(hit.res);
+    expect(hitStage).toMatchObject({ exact: 'miss', semantic: 'hit', threshold: 0.8 });
+    expect(hitStage['similarity']).toBeGreaterThanOrEqual(0.8);
+    expect(hitStage).not.toHaveProperty('reason');
+    await hit.res.text();
+
+    const far = await chat(r, t, {
+      messages: [{ role: 'user', content: 'explain how photosynthesis works in plants' }],
+    });
+    const farStage = cacheStage(far.res);
+    expect(farStage).toMatchObject({ semantic: 'miss', reason: 'below_threshold', threshold: 0.8 });
+    expect(farStage['similarity']).toEqual(expect.any(Number));
+    expect(farStage['similarity']).toBeLessThan(0.8);
+    await far.res.text();
+  });
+
+  it('reports embed_failed when the embedder is too slow', async () => {
+    const r = await startGateway({ SEMCACHE_EMBED_TIMEOUT_MS: '1' });
+    const t = await makeTenant(1_000_000_000, true);
+    const res = await chat(r, t);
+    expect(cacheStage(res.res)).toMatchObject({ semantic: 'miss', reason: 'embed_failed' });
+    await res.res.text();
+  });
+
+  it('reports exact_hit as skipped, and no_store as a bypass', async () => {
+    const r = await startGateway();
+    const t = await makeTenant(1_000_000_000, true);
+    await (await chat(r, t)).res.text();
+    const again = await chat(r, t);
+    expect(cacheStage(again.res)).toMatchObject({
+      exact: 'hit',
+      semantic: 'skipped',
+      reason: 'exact_hit',
+    });
+    await again.res.text();
+    const bypass = await chat(r, t, {}, { 'x-gatekeeper-cache': 'no-store' });
+    expect(cacheStage(bypass.res)).toMatchObject({ semantic: 'bypass', reason: 'no_store' });
+    await bypass.res.text();
+  });
+});
+
+describe('semantic cache verifier (ADR-048)', () => {
+  const cacheStage = (res: Response): Record<string, unknown> => {
+    const stages = JSON.parse(res.headers.get('x-gatekeeper-trace') ?? '[]') as {
+      s: string;
+      d: Record<string, unknown>;
+    }[];
+    return stages.find((s) => s.s === 'cache')?.d ?? {};
+  };
+  const reworded = [{ role: 'user', content: 'what is the capital city of france' }];
+
+  async function seeded(env: Record<string, string> = {}) {
+    const r = await startGateway(env);
+    const t = await makeTenant(1_000_000_000, true);
+    await (await chat(r, t)).res.text();
+    await waitFor(async () => (await semanticRows(t)) === 1, 'semantic insert');
+    return { r, t };
+  }
+
+  it('stores the embedded prompt text with the row', async () => {
+    const { t } = await seeded();
+    const res = await testDb.pool.query<{ prompt_text: string | null }>(
+      'SELECT prompt_text FROM semantic_cache WHERE tenant_id = $1',
+      [t.tenantId],
+    );
+    expect(res.rows[0]?.prompt_text).toEqual(expect.any(String));
+  });
+
+  it('serves the candidate when the judge says SAME and shows the verdict in the trace', async () => {
+    const { r, t } = await seeded();
+    const hit = await chat(r, t, { messages: reworded });
+    expect(cacheHeader(hit.res)).toBe('semantic');
+    expect(cacheStage(hit.res)).toMatchObject({ semantic: 'hit', verifier: 'same' });
+    expect(cacheStage(hit.res)['verifier_ms']).toEqual(expect.any(Number));
+    expect(judge.bodies).toHaveLength(1);
+    await hit.res.text();
+  });
+
+  it('misses with verifier_rejected when the judge says DIFFERENT', async () => {
+    const { r, t } = await seeded();
+    judge.content = 'DIFFERENT';
+    const res = await chat(r, t, { messages: reworded });
+    expect(cacheHeader(res.res)).toBe('miss');
+    expect(cacheStage(res.res)).toMatchObject({
+      semantic: 'miss',
+      reason: 'verifier_rejected',
+      verifier: 'different',
+    });
+    expect(cacheStage(res.res)['similarity']).toBeGreaterThanOrEqual(0.8);
+    await res.res.text();
+  });
+
+  it('misses with verifier_failed on a garbage reply', async () => {
+    const { r, t } = await seeded();
+    judge.content = 'hmm, hard to say';
+    const res = await chat(r, t, { messages: reworded });
+    expect(cacheHeader(res.res)).toBe('miss');
+    expect(cacheStage(res.res)).toMatchObject({ reason: 'verifier_failed', verifier: 'error' });
+    await res.res.text();
+  });
+
+  it('misses with unverifiable when the stored row has no prompt_text', async () => {
+    const { r, t } = await seeded();
+    await testDb.pool.query('UPDATE semantic_cache SET prompt_text = NULL WHERE tenant_id = $1', [
+      t.tenantId,
+    ]);
+    const res = await chat(r, t, { messages: reworded });
+    expect(cacheHeader(res.res)).toBe('miss');
+    expect(cacheStage(res.res)).toMatchObject({ semantic: 'miss', reason: 'unverifiable' });
+    expect(judge.bodies).toHaveLength(0);
+    await res.res.text();
+  });
+
+  it('never serves a candidate when no verifier resolves', async () => {
+    const { r, t } = await seeded({ SEMCACHE_VERIFIER_MODEL: 'nosuchprovider/judge' });
+    const res = await chat(r, t, { messages: reworded });
+    expect(cacheHeader(res.res)).toBe('miss');
+    expect(cacheStage(res.res)).toMatchObject({ semantic: 'miss', reason: 'no_verifier' });
+    await res.res.text();
   });
 });
 

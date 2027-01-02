@@ -387,23 +387,42 @@ export function chatRoutes(app: FastifyInstance, opts: ChatRouteOptions): void {
             : undefined;
         const status: CacheStatus = hit ? hit.kind : cacheCtx.hit ? 'miss' : cacheCtx.status;
         cacheStatus = status;
-        trace.add('cache', cacheStart, () => ({
-          exact: status === 'bypass' ? 'bypass' : hit?.kind === 'hit' ? 'hit' : 'miss',
-          semantic:
-            status === 'bypass'
-              ? 'bypass'
-              : hit?.kind === 'semantic'
-                ? 'hit'
-                : guard.piiDetected
-                  ? 'skipped'
-                  : 'miss',
-          ...(hit?.similarity === undefined
-            ? {}
-            : {
-                similarity: Math.round(hit.similarity * 1e4) / 1e4,
-                threshold: config.semcacheThreshold,
-              }),
-        }));
+        trace.add('cache', cacheStart, () => {
+          const outcome = cacheCtx.semantic;
+          // A semantic hit that failed the response_format check is reported as a miss.
+          const unusable = cacheCtx.hit?.kind === 'semantic' && !hit;
+          const result = unusable ? 'miss' : outcome.result;
+          const reason = unusable ? 'unusable_hit' : outcome.reason;
+          const similarity =
+            result === 'hit' ||
+            reason === 'below_threshold' ||
+            reason === 'verifier_rejected' ||
+            reason === 'verifier_failed' ||
+            reason === 'unverifiable' ||
+            reason === 'no_verifier' ||
+            unusable
+              ? outcome.similarity
+              : undefined;
+          return {
+            exact: status === 'bypass' ? 'bypass' : hit?.kind === 'hit' ? 'hit' : 'miss',
+            semantic: result,
+            ...(result === 'hit' || reason === undefined ? {} : { reason }),
+            ...(similarity === undefined
+              ? {}
+              : {
+                  similarity: Math.round(similarity * 1e4) / 1e4,
+                  threshold: config.semcacheThreshold,
+                }),
+            ...(outcome.verifier === undefined
+              ? {}
+              : {
+                  verifier: outcome.verifier,
+                  ...(outcome.verifierMs === undefined
+                    ? {}
+                    : { verifier_ms: Math.round(outcome.verifierMs) }),
+                }),
+          };
+        });
         void reply.header('x-gatekeeper-cache', status);
         if (abort.signal.aborted) {
           throw failWith(new UpstreamError('aborted', 'Client disconnected during cache lookup'));
